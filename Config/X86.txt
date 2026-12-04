@@ -25,6 +25,12 @@ CONFIG_TARGET_ROOTFS_EXT4FS=n
 CONFIG_PACKAGE_kmod-hwmon-w83627ehf=y
 CONFIG_PACKAGE_kmod-hwmon-w83627hf=y
 CONFIG_PACKAGE_kmod-w83627hf-wdt=y
+CONFIG_PACKAGE_sx-client=y
+CONFIG_PACKAGE_ppp=y
+CONFIG_PACKAGE_ppp-mod-pppoe=y
+CONFIG_PACKAGE_kmod-pppoe=y
+CONFIG_PACKAGE_luci-proto-ppp=y
+CONFIG_PACKAGE_rp-pppoe-server=y
 #插件调整
 # 2026-10-17 瘦身：移除 luci-app-dockerman。
 # 依据：实测 Docker 栈占根文件系统 243.7 MB / 379 MB = 64%，家用路由不需要。

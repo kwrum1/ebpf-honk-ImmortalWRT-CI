@@ -1,0 +1,36 @@
+#!/bin/sh /etc/rc.common
+# SX client (shoes) procd wrapper.
+#
+# Disabled by default: the chain needs an operator-supplied PSK in
+# /etc/sx/client.yaml. Enable with:
+#   uci set sx-client.client.enabled='1'
+#   uci commit sx-client
+#   /etc/init.d/sx-client start
+
+START=95
+USE_PROCD=1
+
+start_service() {
+	local enabled conf
+	config_load sx-client
+	config_get_bool enabled client enabled 0
+	config_get conf client config /etc/sx/client.yaml
+
+	[ "$enabled" = "1" ] || return 0
+	if [ ! -f "$conf" ]; then
+		logger -t sx-client "missing config $conf"
+		return 1
+	fi
+
+	procd_open_instance
+	procd_set_param command /usr/bin/shoes "$conf"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param file "$conf"
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger sx-client
+}
