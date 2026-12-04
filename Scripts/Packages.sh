@@ -80,7 +80,7 @@ UPDATE_PACKAGE "vantage" "anothaDev/luci-theme-vantage" "v1.0.12"
 # Honk core + LuCI/Doona UI. The package always comes from upstream; for
 # X86/ROCKCHIP the source patch (patches/honk/honk-x86rk.patch) and the p1 core
 # are applied below. IPQ/MTK keep the stock upstream package and core.
-UPDATE_PACKAGE "honk" "kenzok8/openwrt-honk" "main" "pkg"
+UPDATE_PACKAGE "honk" "kenzok8/openwrt-honk" "v2026.11.18.1" "pkg"
 
 # X86/ROCKCHIP: patch the freshly cloned upstream source and point the Makefile
 # at the p1 core built by .github/workflows/HONK-CORE.yml. Both are anchored; a
