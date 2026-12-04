@@ -67,6 +67,22 @@ start() {
 	# is when the WAN lease's resolvers actually appear.
 	[ -x /usr/libexec/router-dns-sync ] && /usr/libexec/router-dns-sync
 
+	# Existing installs and restored backups may still carry the stock
+	# `dns_redirect 1` while dnsmasq has no DNS role (`port=0`). dnsmasq.init
+	# then installs `redirect to :0`, which refuses every LAN query, and
+	# stopping the instance later leaves the rule behind: the next boot has
+	# smartdns on :53 but DNS still dead. dnsmasq has no port to redirect to,
+	# so turn the hijack off and drop any rule an earlier start left.
+	if [ "$(uci -q get dhcp.@dnsmasq[0].port)" = "0" ]; then
+		if [ "$(uci -q get dhcp.@dnsmasq[0].dns_redirect)" = "1" ]; then
+			uci -q set dhcp.@dnsmasq[0].dns_redirect='0'
+			uci -q commit dhcp
+			log "dnsmasq has no DNS role (port 0); disabled its :53 redirect"
+		fi
+		command -v nft >/dev/null 2>&1 && \
+			nft delete table inet dnsmasq 2>/dev/null
+	fi
+
 	if ! block_present; then
 		if add_block; then
 			log "added the smartdns forward to $CONF"

@@ -38,6 +38,12 @@ uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0'
 # respawns it (ebpf-posture also stops and disables it at S26).
 uci -q set dhcp.@dnsmasq[0].port='0'
 uci -q set dhcp.@dnsmasq[0].noresolv='1'
+# The stock dhcp.conf also sets dns_redirect=1. dnsmasq.init reads `port` as the
+# redirect target, so port 0 becomes `nft ... redirect to :0`: every LAN query
+# is refused, including the router's own address that odhcpd advertises.
+# smartdns is the resolver on :53, so disable the hijack instead of pointing it
+# at a closed port.
+uci -q set dhcp.@dnsmasq[0].dns_redirect='0'
 
 # Lease events must reach SmartDNS. The stock trigger only SIGHUPs dnsmasq,
 # which is not the resolver here, so `<dhcp-client>.lan` answered NXDOMAIN even

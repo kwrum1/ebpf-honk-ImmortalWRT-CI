@@ -187,9 +187,11 @@ node and rust-bindgen to build.
 
 ## Interaction with the rest of the baseline
 
-* **odhcpd** hands out the router as the only DNS server; `dns_redirect 1` in the
-  stock dnsmasq config keeps clients that hard-code a resolver pointed at the
-  box. Both still apply.
+* **odhcpd** hands out the router as the only DNS server. dnsmasq keeps no DNS
+  role (`port=0`), so the stock `dns_redirect 1` is turned off: dnsmasq.init
+  uses `port` as the redirect target, which would become `redirect to :0` and
+  refuse every LAN query. smartdns owns :53. Clients that hard-code a public
+  resolver still resolve through the WAN, but bypass smartdns.
 * **Domain + VLAN steering** now lives in the dataplane (`router-dataplane`): the
   VLAN axis is a policy gate in `dpd`, the domain axis is honk's own rules. The
   old `router-steer` package was retired and deleted — its kernel-side DNS
