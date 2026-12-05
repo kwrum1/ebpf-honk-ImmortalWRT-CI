@@ -128,9 +128,8 @@ FORBIDDEN="
 odhcpd-ipv6only
 # #23：honk 不再需要它（NFQUEUE 关了，DEPENDS 也摘了），镜像里不该再有。
 kmod-nft-queue
-# flow offloading 全关之后 nft 的 flowtable 支持没有使用者；它的两个来源
-# （firewall4 的 DEPENDS、include/target.mk 的 DEFAULT_PACKAGES）都摘了。
-kmod-nft-offload
+# X86/ROCKCHIP keep kmod-nft-offload for the fw4 offload comparison/fallback;
+# IPQ/MTK still trim it via Handles.sh.
 video-support
 i915-firmware-dmc
 kmod-drm-i915

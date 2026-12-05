@@ -231,6 +231,12 @@ fi
 #
 # 查过了：全树只有 firewall4 一个包 DEPENDS 它（feeds 里没有），fullconenat-sonic
 # 要的是 +kmod-nft-nat，跟它无关。
+# X86/ROCKCHIP keep the module: the lab comparison/fallback path enables fw4
+# flow offload at runtime. IPQ/MTK still trim it (the DPD baseline).
+if [ "${WRT_CONFIG:-}" = "X86" ] || [ "${WRT_CONFIG:-}" = "ROCKCHIP" ]; then
+	echo "X86/ROCKCHIP: keep kmod-nft-offload (fw4 offload fallback)"
+else
+
 TMK="$GITHUB_WORKSPACE/wrt/include/target.mk"
 if [ -f "$TMK" ]; then
 	if grep -qE '^[[:space:]]*kmod-nft-offload([[:space:]]|\\)*$' "$TMK"; then
@@ -253,6 +259,8 @@ if [ -n "$FW4_MK" ] && [ -f "$FW4_MK/Makefile" ]; then
 	fi
 else
 	echo "!! 没找到 firewall4 的 Makefile —— kmod-nft-offload 的依赖没摘掉" >&2
+fi
+
 fi
 
 #=============================================================================

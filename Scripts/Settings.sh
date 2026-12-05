@@ -163,3 +163,26 @@ if [[ "${WRT_TARGET^^}" == *"QUALCOMMAX"* ]]; then
 		echo "qualcommax set up nowifi successfully!"
 	fi
 fi
+
+# X86/ROCKCHIP: make the fw4 software flowtable modules available. The DPD
+# baseline keeps flow_offloading=0 by default, but the lab comparison and the
+# operator fallback path enable it at runtime. Handles.sh keeps the package
+# dependencies for these targets; add the kernel symbols the kmod package
+# checks and pin the package in .config after the profile snippets.
+case "${WRT_CONFIG:-}" in
+X86|ROCKCHIP)
+	for f in target/linux/x86/config-* target/linux/rockchip/config-*; do
+		[ -f "$f" ] || continue
+		grep -q '^CONFIG_NF_FLOW_TABLE=' "$f" && continue
+		cat >> "$f" <<'KCONF'
+
+# fw4 software flow offload (X86/ROCKCHIP fallback path)
+CONFIG_NF_FLOW_TABLE=m
+CONFIG_NF_FLOW_TABLE_INET=m
+CONFIG_NFT_FLOW_OFFLOAD=m
+KCONF
+	done
+	echo "CONFIG_PACKAGE_kmod-nf-flow=y" >> ./.config
+	echo "CONFIG_PACKAGE_kmod-nft-offload=y" >> ./.config
+	;;
+esac
