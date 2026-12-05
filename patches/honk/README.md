@@ -57,6 +57,14 @@ matching `honk-core-<commit>-p1-<arch>.tar.gz`.
 
 ## Keeping up with upstream
 
+**Pinned source (2026-12-05).** `Scripts/Packages.sh` pins
+`kenzok8/openwrt-honk` to `v2026.11.18.1`, the snapshot `honk-x86rk.patch`
+is rebased on. `patch -p1 --dry-run` against a pristine clone of that tag
+applies with 0 rejects, and `apply-makefile.sh` finds every anchor. The
+2026-12-05 `EBPF-WRT-ALL` run (X86 and ROCKCHIP) passed the
+`Custom Packages` step with this pin. Do not move the package back to `main`
+without regenerating the patch and re-running the dry-run.
+
 When `kenzok8/openwrt-honk` moves, refresh the clone and run
 `patch -p1 --dry-run`; a rejected hunk is the only thing to rebase. If the core
 commit changes, bump `CORE_COMMIT` in **dpd-fw**'s `honk/pins.env` and in

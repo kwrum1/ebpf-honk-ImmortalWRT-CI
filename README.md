@@ -47,10 +47,37 @@ Scripts/             Packages.sh / Handles.sh / Settings.sh
 .github/workflows/   薄工作流 + 公用核心 WRT-CORE.yml
 ```
 
+## 最近更新（2026-12-05）
+
+### DPD + PPPoE：ESXi 实验室复验
+
+- 新镜像（`router-dns 0.1.0-r2`）冷启动后，PPPoE 拨号/重拨、DHCP（odhcpd）、
+  DNS、NAT、大包上传全部正常；PPPoE 建立后 DPD 自动从 `observe` 回到
+  `stateful`。
+- 单流实测下行 **1392 Mbit/s**、上行 **819 Mbit/s**；短连接（50 次新建
+  HTTPS）平均 **11.6 ms**，与 DPD 关闭时一致。
+- `accel_after_pkts` 保持 **8 + auto_tune 1**：降到 2/0 没有吞吐收益，CPU 也
+  不比 8 低；8 还能让 fw4 先给 SYN 做 MSS clamp，PPPoE（MTU 1492）上更稳。
+- ppp/veth 路径由 `bpf_redirect_neigh()` 发包，计数表现为 `neigh` 与
+  `flow_hit` 同步增长、`redirect=0`；`dpd_flows` 中长流为 `state=bind`，
+  不是没接管。详见 `ebpf/router-dataplane/README.md` §2.7。
+- 发现并修复 `router-dns` 把 LAN DNS `redirect to :0` 的真实 debuff
+  （`dnsmasq port=0` + 上游 `dns_redirect=1`），详见
+  `ebpf/router-dns/README.md`。
+
+### honk 上游冲突
+
+- `Scripts/Packages.sh` 把 `kenzok8/openwrt-honk` 固定到 **v2026.11.18.1**，
+  与 `patches/honk/honk-x86rk.patch`、`core-p1` 对齐。
+- `patch -p1 --dry-run` 对 pristine tag **0 rejects**，`apply-makefile.sh`
+  锚点全部通过；2026-12-05 的 `EBPF-WRT-ALL` 中 X86/ROCKCHIP 的
+  `Custom Packages` 步骤已通过。
+
 ## 维护
 
-- honk：`X86/ROCKCHIP` 用上游包 + `patches/honk/honk-x86rk.patch` + `kwrum1/dpd-fw` 的
-  `core-p1`；`IPQ/MTK` 用原版。补丁只带本项目改动的那部分，上游漂移会在 `Packages.sh` 直接报错。
+- honk：`X86/ROCKCHIP` 用上游包（固定 `v2026.11.18.1`）+
+  `patches/honk/honk-x86rk.patch` + `kwrum1/dpd-fw` 的 `core-p1`；`IPQ/MTK`
+  用原版。补丁只带本项目改动的那部分，上游漂移会在 `Packages.sh` 直接报错。
 - einat：二进制来自 `kwrum1/dpd-fw` 的 `einat-p2` release，哈希写死在
   `ebpf/einat-ebpf/Makefile`；返回码/回归由 dpd-fw 的 `einat` 工作流保证。
 - 构建缓存包含 `.ccache`、`staging_dir/host*`、`staging_dir/tool*`；离线/弱网环境

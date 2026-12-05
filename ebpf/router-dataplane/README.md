@@ -482,6 +482,33 @@ v6 没有 NAT66，回包是普通路由包。如果让 WAN 入口自己去 FIB �
 | honk 运行时 v6 TCP **完全不通**（停 honk 恢复 2.2 Gbit/s） | `router-dns` 的 honk 补丁块新增 `dip('::/0') -> direct(must)`：v6 一律直连，不进代理 |
 | 让 WAN 入口自己学回程，出现 `ingress=eth2 egress=eth2` 的坏条目，会话中断 | 回程改为"学上行时用帧内 MAC 预置"，WAN 入口不再学 v6 流 |
 
+### 2.7 2026-12-05 ESXi/PPPoE 复验：默认 accel=8
+
+测试床：ESXi 两台 x86 VM。router（4 vCPU，单队列 e1000）— PPPoE — AC
+（另一台同镜像，`pppoe-server -k` 内核 PPPoE + `labnat`）。LAN 客户端在
+router 的 netns 里，经 br-lan → pppoe-wan → AC NAT 出网；AC 侧只做 AC/NAT，
+不跑 DPD。
+
+| 项 | 结果 |
+|---|---|
+| PPPoE 拨号/重拨 | 正常；重拨后 gate 仍 `stateful`，回程仍加速 |
+| 下行 / 上行 | 1392 / 819 Mbit/s（单流 6 s） |
+| 短连接 50×HTTPS | avg 11.6 ms；DPD 关 11.1–11.4 ms，无回归 |
+| DPD on / off（8 s） | down 1.38 vs 1.30 GB，up 754 vs 732 MB；CPU 42.7/33.6% vs 41.0/32.2% |
+| 长流接管 | `dpd_flows` 出现 `state=bind pkt=5236 bytes=363304` |
+
+**ppp/veth 的 emit 是 `bpf_redirect_neigh()`**：计数器因此表现为 `neigh` 与
+`flow_hit` 同步增长、`redirect` 为 0。这是 §2.4 `auto` 在 `DPD_IF_F_LOWER`
+（veth）和 ppp 上的预期退化路径，不是"没有接管"；是否真的加速仍以
+`dpd_flows` 的 `state=bind` 和对端实际收包为准（§5）。
+
+**为什么默认仍是 `accel_after_pkts=8`**：同一测试床把 accel 降到 2/0，吞吐
+没有提升，CPU 也不比 8 低（0 时上行 CPU 明显更高）。更重要的是 PPPoE 的
+MTU 是 1492：前 8 个包仍走 fw4，SYN 的 MSS 会先被 `maxseg size set rt mtu`
+改成 1452；accel=0 会让 SYN 也可能被 DPD 直接接管，真实 1500 MTU 上行时
+失去这层保护。auto_tune 的下限也是 8，短流占比高时只会把阈值继续抬高，
+不会降到 8 以下。
+
 ## 3. 文件
 
 ```
@@ -603,8 +630,10 @@ strings -a dpd_fastpath.bpf.o | grep -E '^dpd_' | sort -u
 请求」。**唯一诚实的证据是流量本身**：设备计数器（`eth1 tx_packets` 增长、
 `tx_dropped` 不动）或对端真的回了包。闭包脚本按此断言。
 
-**尚未实测**：ppp 链路上的 `neigh` vs `dev`（§2.4 的已知风险）仍需真机；
-RK / IPQ 未做真机验证。
+**已实测（2026-12-05，ESXi PPPoE）**：ppp/veth 出口上 `auto` 走
+`bpf_redirect_neigh()`，`neigh` 与 `flow_hit` 同步增长、`redirect=0`，长流为
+`state=bind`；对端 iperf3 实测 1392/819 Mbit/s。`dev` 模式仍未在 ppp 上单独
+A/B。RK / IPQ 未做真机验证。
 
 ---
 
