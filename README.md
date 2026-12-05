@@ -55,27 +55,27 @@ Scripts/             Packages.sh / Handles.sh / Settings.sh
 单流 TCP，PPPoE MTU 1492，`fq_codel`，`dpd-napi`/IRQ 设置三模式一致；每模式
 3 轮取中位数。
 
-| 指标 | 不开 DPD（纯 fw4） | fw4 flow offload | DPD stateful |
+| 指标 | 不开 DPD（纯 fw4） | fw4 flow offload | DPD stateful（优化后） |
 |---|---:|---:|---:|
-| TCP 下行 | 1416 Mbit/s | 1401 | 1399 |
-| TCP 上行 | 967 | 1055 | 1032 |
-| 路由器 busy | 31.6% | 29.9% | 36.6% |
-| 路由器 softirq | 29.1% | 27.8% | 30.7% |
+| TCP 下行 | 1416 Mbit/s | 1401 | 1415 |
+| TCP 上行 | 967 | 1055 | 1035 |
+| 路由器 busy 下行/上行 | 34.5% / 29.1% | 29.7% / 29.9% | 35.3% / 37.7% |
+| 路由器 softirq 下行/上行 | 31.7% / 27.1% | 26.9% / 27.8% | 32.1% / 29.0% |
 | 空闲 ping avg | 0.6 ms | 0.6 | 0.6 |
-| 满载 ping avg / max | 1.7 / 3.2 ms | 1.9 / 3.7 | 2.0 / 4.9 |
-| 短 HTTPS avg / p95 | 10.97 / 11.77 ms | 10.88 / 11.79 | 11.09 / 12.26 |
+| 满载 ping avg / max | 1.7 / 3.2 ms | 1.9 / 3.7 | 1.8 / 3.1 |
+| 短 HTTPS avg / p95 | 10.97 / 11.77 ms | 10.88 / 11.79 | 11.11 / 12.43 |
 
 - 下行三者等价（受单流/单队列 e1000 与 AC 端限制）；fw4/DPD 把上行从
-  ~967 提到 ~1030-1055 Mbit/s。
-- **CPU 上 fw4 flow offload 最优**：比纯 fw4 低 ~1.7 点 busy，比 DPD 低
-  ~6.7 点。DPD 的 einat TCX + ppp `redirect_neigh` 每包成本高于内核
-  flowtable，满载尾延迟也略高。
-- DPD 下载方向走 L2 `bpf_redirect`（`cls=l2`），上传方向走
-  `bpf_redirect_neigh`（`cls=neigh`），后者是主要成本。
-- 已尝试把 ppp 上传改成 `bpf_skb_adjust_room(-ETH_HLEN)` +
-  `bpf_redirect` 去掉每包 neigh 查找：TCP 上传 0 字节（ppp 头/偏移语义不对），
-  已回滚。下一步要么把 plain forwarding 交给内核 flowtable、DPD 只保留
-  策略/遥测，要么继续做 ppp 的缓存 L2 头 + `bpf_redirect`。
+  ~967 提到 ~1035-1055 Mbit/s。
+- **CPU 上 fw4 flow offload 最优**：下行/上行 29.7% / 29.9% busy，DPD 为
+  35.3% / 37.7%。DPD 的 einat TCX + TC 路径每包成本仍高于内核 flowtable。
+- DPD 下载走 L2 `bpf_redirect`（`cls=l2`）；上传已改为
+  `bpf_skb_pull_data(ETH_HLEN)` + `bpf_redirect`，去掉每包
+  `bpf_redirect_neigh`/邻居查找。实测上传 1035 Mbit/s、softirq 29.0%
+  （旧 30.1%）、满载尾延迟 3.1 ms（旧 4.9 ms），无回归。
+  `bpf_skb_adjust_room` 变体曾出现 TCP 上传 0 字节，已弃用。
+- 架构结论：plain forwarding 交给内核 flowtable 仍是本实验室的最低 CPU
+  路径；DPD 应保留策略/遥测/代理接管，或继续降低 einat+TC 的每包成本。
 
 镜像现在带 `kmod-nf-flow` / `kmod-nft-offload`；`ebpf-posture` 仍默认
 `flow_offloading=0`（DPD 与 flowtable 二选一，开启 flowtable 后 DPD gate
