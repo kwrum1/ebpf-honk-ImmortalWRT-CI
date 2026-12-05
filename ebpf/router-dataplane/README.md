@@ -509,6 +509,13 @@ MTU 是 1492：前 8 个包仍走 fw4，SYN 的 MSS 会先被 `maxseg size set r
 失去这层保护。auto_tune 的下限也是 8，短流占比高时只会把阈值继续抬高，
 不会降到 8 以下。
 
+**2026-12-06 三模式对比**（同床、单流、3 轮中位数）：fw4 flow offload
+29.9% busy / 27.8% softirq，DPD 36.6% / 30.7%，纯 fw4 31.6% / 29.1%；
+吞吐下行三者等价，上行 fw4/DPD 约 +7-9%。DPD 的主要成本是 ppp 上传方向的
+`bpf_redirect_neigh`（下载方向已经走 L2 `bpf_redirect`）。尝试用
+`bpf_skb_adjust_room(-ETH_HLEN)` + `bpf_redirect` 替换它，实际 TCP 上传
+0 字节（ppp 头/偏移语义不对），已回滚；ppp emit 仍需要继续优化。
+
 ## 3. 文件
 
 ```

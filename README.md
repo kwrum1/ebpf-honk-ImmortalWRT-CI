@@ -47,7 +47,39 @@ Scripts/             Packages.sh / Handles.sh / Settings.sh
 .github/workflows/   薄工作流 + 公用核心 WRT-CORE.yml
 ```
 
-## 最近更新（2026-12-05）
+## 最近更新（2026-12-06）
+
+### 三种转发路径对比（不上 DPD / fw4 flow offload / DPD）
+
+测试床：ESXi 两台 x86 VM（DUT 4 vCPU、PPPoE AC 4 vCPU），netns 客户端，
+单流 TCP，PPPoE MTU 1492，`fq_codel`，`dpd-napi`/IRQ 设置三模式一致；每模式
+3 轮取中位数。
+
+| 指标 | 不开 DPD（纯 fw4） | fw4 flow offload | DPD stateful |
+|---|---:|---:|---:|
+| TCP 下行 | 1416 Mbit/s | 1401 | 1399 |
+| TCP 上行 | 967 | 1055 | 1032 |
+| 路由器 busy | 31.6% | 29.9% | 36.6% |
+| 路由器 softirq | 29.1% | 27.8% | 30.7% |
+| 空闲 ping avg | 0.6 ms | 0.6 | 0.6 |
+| 满载 ping avg / max | 1.7 / 3.2 ms | 1.9 / 3.7 | 2.0 / 4.9 |
+| 短 HTTPS avg / p95 | 10.97 / 11.77 ms | 10.88 / 11.79 | 11.09 / 12.26 |
+
+- 下行三者等价（受单流/单队列 e1000 与 AC 端限制）；fw4/DPD 把上行从
+  ~967 提到 ~1030-1055 Mbit/s。
+- **CPU 上 fw4 flow offload 最优**：比纯 fw4 低 ~1.7 点 busy，比 DPD 低
+  ~6.7 点。DPD 的 einat TCX + ppp `redirect_neigh` 每包成本高于内核
+  flowtable，满载尾延迟也略高。
+- DPD 下载方向走 L2 `bpf_redirect`（`cls=l2`），上传方向走
+  `bpf_redirect_neigh`（`cls=neigh`），后者是主要成本。
+- 已尝试把 ppp 上传改成 `bpf_skb_adjust_room(-ETH_HLEN)` +
+  `bpf_redirect` 去掉每包 neigh 查找：TCP 上传 0 字节（ppp 头/偏移语义不对），
+  已回滚。下一步要么把 plain forwarding 交给内核 flowtable、DPD 只保留
+  策略/遥测，要么继续做 ppp 的缓存 L2 头 + `bpf_redirect`。
+
+镜像现在带 `kmod-nf-flow` / `kmod-nft-offload`；`ebpf-posture` 仍默认
+`flow_offloading=0`（DPD 与 flowtable 二选一，开启 flowtable 后 DPD gate
+会降为 observe）。需要对比或回退时可直接开 fw4 offload。
 
 ### DPD + PPPoE：ESXi 实验室复验
 
@@ -75,6 +107,9 @@ Scripts/             Packages.sh / Handles.sh / Settings.sh
 
 ## 维护
 
+- fw4 flow offload：镜像带 `kmod-nf-flow` / `kmod-nft-offload`，默认
+  `flow_offloading=0`。开启后 DPD gate 会降为 `observe`（两者是二选一；
+  flowtable 的每包成本在本实验室低于当前 DPD+einat 路径）。
 - honk：`X86/ROCKCHIP` 用上游包（固定 `v2026.11.18.1`）+
   `patches/honk/honk-x86rk.patch` + `kwrum1/dpd-fw` 的 `core-p1`；`IPQ/MTK`
   用原版。补丁只带本项目改动的那部分，上游漂移会在 `Packages.sh` 直接报错。
