@@ -19,6 +19,10 @@ USE_PROCD=1
 CONF=/var/etc/luci-front.conf
 
 gen_conf() {
+	# The front end proxies /cgi-bin and /ubus to uhttpd on 127.0.0.1:8080.
+	# A boot that leaves lo down makes every dynamic page (including login)
+	# time out even though uhttpd is healthy; make the dependency explicit.
+	ip link set lo up 2>/dev/null
 	config_load luci_front
 	config_get listen_http main listen_http '0.0.0.0:80'
 	config_get listen_https main listen_https '0.0.0.0:443'
