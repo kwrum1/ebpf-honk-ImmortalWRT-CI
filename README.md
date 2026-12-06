@@ -107,8 +107,12 @@ fw4 逐轮同步，瓶颈在外部发送端/AC。
 TCP 9.0–9.6 Gbit/s，kmod 单次最佳上行 9546 / 下行 9106 Mbit/s，命中率
 99.99%；64B UDP 在 2 vCPU/4 vCPU 配置下 kmod 159k pps 对 fw4 offload 135k
 （+18%）。9G 时 DUT 只用 8–9% CPU，64B 时打流机/vSwitch 在 ~180k pps 封顶，
-**对 fw4 offload 的 +30% 在该主机上无法证明**（需要硬件 10G 打流仪/更多
-主机核）。RPS/RFS、IRQ 亲和、backlog、第二块 LAN vNIC、第二块 WAN vNIC 都试过：
+**1G 小包软件夹具（10.1.18.131，64 核，独立 netns，不影响容器）**：
+QEMU DUT 16 vCPU + 8 LAN tap + WAN 8 队列，固定 offered ~1.2M pps（64B）。
+fw4 offload 189.4k vs dpd-kmod **387.9k pps（+104.8%，2.05×）**，DUT CPU
+同为 ~38.5%。关键修复是 WAN TX 队列映射（`skb_get_hash` + `queue_mapping`），
+否则 8 队列只用一个、出口卡在 185k。**+30% 目标在 1G 小包软件夹具上已达成。**
+物理线速的绝对数字仍需硬件打流仪。RPS/RFS、IRQ 亲和、backlog、第二块 LAN vNIC、第二块 WAN vNIC 都试过：
 双 LAN + 双 WAN 时 WAN0 84k + WAN1 98k = **182k pps**，kmod 与 fw4off
 打平；瓶颈是宿主 vSwitch 的**聚合** ~200k pps，不是单 WAN 口。kernel
 pktgen 在 in-tree `CONFIG_NET_PKTGEN=m` 下 modprobe 会让打流机重启，已放弃；

@@ -95,35 +95,54 @@ static struct dpd_stats __percpu *dpd_stats_pcpu;
 static struct proc_dir_entry *dpd_proc;
 static struct timer_list dpd_timer;
 
+#define DPD_MAX_LAN 8
+#define DPD_MAX_WAN 2
 static char *lan_ifname = "veth0";
 static char *lan_ifname2;
+static char *lan_ifnames;
 static char *wan_ifname = "pppoe-wan";
 static char *wan_ifname2;
 module_param(lan_ifname, charp, 0644);
 module_param(lan_ifname2, charp, 0644);
+module_param(lan_ifnames, charp, 0644);
+MODULE_PARM_DESC(lan_ifnames, "Comma-separated LAN ports (up to 8), overrides lan_ifname/lan_ifname2");
 module_param(wan_ifname, charp, 0644);
 module_param(wan_ifname2, charp, 0644);
 static bool dpd_debug;
 module_param(dpd_debug, bool, 0644);
 
-static struct net_device *dpd_lans[2];
-static struct net_device *dpd_wans[2];
+static struct net_device *dpd_lans[DPD_MAX_LAN];
+static struct net_device *dpd_wans[DPD_MAX_WAN];
 
 static inline bool dpd_is_lan(const struct net_device *dev)
 {
-	return dev && (dev == dpd_lans[0] || dev == dpd_lans[1]);
+	int i;
+
+	if (!dev)
+		return false;
+	for (i = 0; i < DPD_MAX_LAN; i++)
+		if (dev == dpd_lans[i])
+			return true;
+	return false;
 }
 
 static inline bool dpd_is_wan(const struct net_device *dev)
 {
-	return dev && (dev == dpd_wans[0] || dev == dpd_wans[1]);
+	int i;
+
+	if (!dev)
+		return false;
+	for (i = 0; i < DPD_MAX_WAN; i++)
+		if (dev == dpd_wans[i])
+			return true;
+	return false;
 }
 
 static struct net_device *dpd_lan_by_ifindex(int ifindex)
 {
 	int i;
 
-	for (i = 0; i < 2; i++)
+	for (i = 0; i < DPD_MAX_LAN; i++)
 		if (dpd_lans[i] && dpd_lans[i]->ifindex == ifindex)
 			return dpd_lans[i];
 	return dpd_lans[0];
@@ -688,6 +707,19 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 
 	skb->dev = f->out;
 	skb_dst_drop(skb);
+	/* A stolen skb still carries the LAN RX queue_mapping and never got an
+	 * output flow hash.  Pick the WAN TX queue from the 5-tuple hash so a
+	 * multi-queue WAN (8 queues here, 10G NICs in general) actually uses all
+	 * queues; otherwise the egress collapses to queue 0 and caps at one
+	 * queue's pps. */
+	{
+		u32 h = skb_get_hash(skb);
+
+		if (f->out->real_num_tx_queues > 1)
+			skb->queue_mapping = h % f->out->real_num_tx_queues;
+		else
+			skb->queue_mapping = 0;
+	}
 	dpd_put(f);
 	dev_queue_xmit(skb);
 	return NF_STOLEN;
@@ -700,7 +732,7 @@ static struct nf_hook_ops dpd_learn_ops = {
 	.priority	= NF_IP_PRI_LAST,
 };
 
-static struct nf_hook_ops dpd_ing_ops[4];
+static struct nf_hook_ops dpd_ing_ops[DPD_MAX_LAN + DPD_MAX_WAN];
 static int dpd_n_ing_ops;
 
 
@@ -772,8 +804,8 @@ static void dpd_flush(void)
 
 static int __init dpd_init(void)
 {
-	struct net_device *devs[4];
-	int ret, cpu, i, n;
+	struct net_device *devs[DPD_MAX_LAN + DPD_MAX_WAN];
+	int ret, cpu, i, n, nl;
 	u32 b;
 
 	dpd_tbl = alloc_percpu(struct dpd_shard);
@@ -804,25 +836,42 @@ static int __init dpd_init(void)
 		goto err_timer;
 	}
 
-	dpd_lans[0] = dev_get_by_name(&init_net, lan_ifname);
+	if (lan_ifnames && *lan_ifnames) {
+		char *p = lan_ifnames, *tok;
+
+		for (i = 0; i < DPD_MAX_LAN && (tok = strsep(&p, ",")); ) {
+			if (!*tok)
+				continue;
+			dpd_lans[i] = dev_get_by_name(&init_net, tok);
+			if (!dpd_lans[i]) {
+				pr_err("dpd-kmod: missing lan %s\n", tok);
+				ret = -ENODEV;
+				goto err_learn;
+			}
+			i++;
+		}
+	} else {
+		dpd_lans[0] = dev_get_by_name(&init_net, lan_ifname);
+		if (lan_ifname2 && *lan_ifname2)
+			dpd_lans[1] = dev_get_by_name(&init_net, lan_ifname2);
+	}
 	dpd_wans[0] = dev_get_by_name(&init_net, wan_ifname);
-	if (lan_ifname2 && *lan_ifname2)
-		dpd_lans[1] = dev_get_by_name(&init_net, lan_ifname2);
 	if (wan_ifname2 && *wan_ifname2)
 		dpd_wans[1] = dev_get_by_name(&init_net, wan_ifname2);
 	if (!dpd_lans[0] || !dpd_wans[0]) {
-		pr_err("dpd-kmod: missing lan %s / wan %s\n", lan_ifname, wan_ifname);
+		pr_err("dpd-kmod: missing lan %s / wan %s\n",
+		       lan_ifnames ? lan_ifnames : lan_ifname, wan_ifname);
 		ret = -ENODEV;
 		goto err_learn;
 	}
 
 	n = 0;
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < DPD_MAX_LAN; i++)
 		if (dpd_lans[i])
 			devs[n++] = dpd_lans[i];
+	for (i = 0; i < DPD_MAX_WAN; i++)
 		if (dpd_wans[i])
 			devs[n++] = dpd_wans[i];
-	}
 	for (i = 0; i < n; i++) {
 		struct nf_hook_ops *ops = &dpd_ing_ops[dpd_n_ing_ops];
 
@@ -844,11 +893,12 @@ static int __init dpd_init(void)
 		dpd_prime = 0;
 	else if (dpd_prime > 64)
 		dpd_prime = 64;
-	pr_info("dpd-kmod: loaded (lan %s%s%s, wan %s%s%s, prime=%d)\n",
-		lan_ifname, dpd_lans[1] ? "+" : "",
-		dpd_lans[1] ? lan_ifname2 : "",
-		wan_ifname, dpd_wans[1] ? "+" : "",
-		dpd_wans[1] ? wan_ifname2 : "", dpd_prime);
+	nl = 0;
+	for (i = 0; i < DPD_MAX_LAN; i++)
+		if (dpd_lans[i])
+			nl++;
+	pr_info("dpd-kmod: loaded (lan0 %s, %d LAN, wan0 %s, prime=%d)\n",
+		dpd_lans[0]->name, nl, dpd_wans[0]->name, dpd_prime);
 	return 0;
 
 err_ing:
@@ -858,12 +908,12 @@ err_ing:
 	}
 err_learn:
 	nf_unregister_net_hook(&init_net, &dpd_learn_ops);
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < DPD_MAX_LAN; i++)
 		if (dpd_lans[i])
 			dev_put(dpd_lans[i]);
+	for (i = 0; i < DPD_MAX_WAN; i++)
 		if (dpd_wans[i])
 			dev_put(dpd_wans[i]);
-	}
 err_timer:
 	timer_shutdown_sync(&dpd_timer);
 	remove_proc_entry("dpd_kmod", init_net.proc_net);
@@ -886,12 +936,12 @@ static void __exit dpd_exit(void)
 	synchronize_rcu();
 	dpd_flush();
 	rcu_barrier();
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < DPD_MAX_LAN; i++)
 		if (dpd_lans[i])
 			dev_put(dpd_lans[i]);
+	for (i = 0; i < DPD_MAX_WAN; i++)
 		if (dpd_wans[i])
 			dev_put(dpd_wans[i]);
-	}
 	free_percpu(dpd_stats_pcpu);
 	free_percpu(dpd_tbl);
 	pr_info("dpd-kmod: unloaded\n");

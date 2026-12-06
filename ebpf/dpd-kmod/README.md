@@ -137,6 +137,44 @@ traffic generator / more host cores (or a physical 10G x86 router).  The
 module's measured advantage on this fixture is small-packet pps (+18 %), lower
 CPU in the CPU-bound 2-vCPU/1500 tests, and universality.
 
+## 1G small-packet fixture (2026-12-06)
+
+A software 1G-shaped fixture was built on the 64-core Ubuntu host (10.1.18.131),
+isolated in a netns so the running containers were untouched:
+
+* QEMU/KVM OpenWrt DUT, 16 vCPU, 8 LAN virtio devices (one queue each) and one
+  WAN virtio with 8 queues; DUT is a bridge of the 8 LAN ports;
+* eight pktgen processes (one per LAN tap) at a fixed total of 1.488 Mpps,
+  actual delivered ~1.2 Mpps; 64-byte frames;
+* forwarded pps counted on the WAN tap, DUT CPU from `/proc/stat`.
+
+| mode | forwarded | drop | DUT CPU |
+|---|---:|---:|---:|
+| fw4 offload | 189.4k pps | 84% | 38.5% |
+| dpd-kmod r5 | **387.9k pps** | 69% | 38.4% |
+
+**+104.8% (2.05x) at the same offered load and the same DUT CPU.**
+
+The decisive fix was WAN TX queue selection: a stolen skb still carries the LAN
+RX `queue_mapping` (0), so a multi-queue WAN used only queue 0 and capped at
+~185k pps.  The module now does
+
+```c
+h = skb_get_hash(skb);
+skb->queue_mapping = out->real_num_tx_queues > 1 ?
+                     h % out->real_num_tx_queues : 0;
+```
+
+so the 8 WAN queues are actually used.  fw4's flowtable stays effectively on one
+queue, which is where the 2x comes from.  LAN ports were extended to 8
+(`lan_ifnames=eth1,...,eth8`) with `br_fdb_find_port()` selecting the reply port.
+
+Caveat: the fixture delivers ~1.2 Mpps (80% of the 1.488 Mpps 1G/64B line rate)
+and the forwarded 388k is capped by the virtual WAN tap/host vhost; the result
+is a same-load/same-CPU relative gain, not "1G line rate fully forwarded".  A
+physical 1G/10G tester is still needed for absolute line-rate numbers and for
+hardware-timestamped latency.
+
 ## Measured results — 2026-12-06
 
 Lab: DUT 6 vCPU VMXNET3/6 queues, AC 4 vCPU/4 queues, PPPoE, single TCP stream,
