@@ -1,0 +1,727 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * dpd_kmod - DPD universal kernel fast path (Phase 2a).
+ *
+ * Hooks
+ *   NF_INET_POST_ROUTING (IPv4): learn the conntrack original/reply tuples and
+ *       the NAT binding after the first packet has gone through fw4.
+ *   NF_NETDEV_INGRESS on the LAN and WAN devices: for established flows,
+ *       rewrite NAT/TTL/checksums and dev_queue_xmit from a flow-sharded
+ *       (per-CPU) hash table, returning NF_STOLEN.
+ *
+ * The first DPD_PRIME packets of each direction still go through the stack and
+ * fw4, exactly like accel_after_pkts: conntrack sees the handshake, firewall
+ * policy is applied once, then the fast path takes over. fw4's flowtable is
+ * not used; the fast path is this module.
+ *
+ * Phase 2a scope: IPv4 TCP/UDP, veth0/br-lan <-> pppoe-wan, SNAT/DNAT from the
+ * conntrack tuples. No VLAN/fragments/IPv6/multi-WAN yet.
+ */
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/netdevice.h>
+#include <linux/skbuff.h>
+#include <linux/if_ether.h>
+#include <linux/ip.h>
+#include <linux/tcp.h>
+#include <linux/udp.h>
+#include <linux/jhash.h>
+#include <linux/percpu.h>
+#include <linux/spinlock.h>
+#include <linux/timer.h>
+#include <linux/rcupdate.h>
+#include <net/checksum.h>
+#include <net/ip.h>
+#include <linux/netfilter.h>
+#include <linux/netfilter_ipv4.h>
+#include <net/netfilter/nf_conntrack.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+
+#define DPD_BUCKETS	256
+#define DPD_PRIME	8
+#define DPD_TTL		(30 * HZ)
+#define DPD_TIMER	(5 * HZ)
+
+#define DPD_NAT_SNAT	0x01
+#define DPD_NAT_DNAT	0x02
+
+struct dpd_key {
+	u32 ifindex;
+	__be32 saddr, daddr;
+	__be16 sport, dport;
+	u8 proto;
+} __packed;
+
+struct dpd_flow {
+	struct hlist_node node;
+	struct dpd_key key;
+	struct net_device *out;
+	u8 dmac[ETH_ALEN];
+	u8 smac[ETH_ALEN];
+	u8 nat;
+	__be32 saddr, daddr;
+	__be16 sport, dport;
+	u16 prime;
+	unsigned long last;
+	atomic_t ref;
+	struct rcu_head rcu;
+};
+
+struct dpd_shard {
+	struct hlist_head buckets[DPD_BUCKETS];
+	spinlock_t locks[DPD_BUCKETS];
+};
+
+struct dpd_stats {
+	u64 lookups, hits, prime, fast, miss, gso;
+	u64 lan, wan, big, small;
+	u64 r_dev, r_proto, r_pull, r_ver, r_frag, r_l4, r_l4pull, r_th;
+};
+
+#define DPD_RET(st, why) do { if (dpd_stats_pcpu) this_cpu_ptr(dpd_stats_pcpu)->why++; } while (0)
+
+static struct dpd_shard __percpu *dpd_tbl;
+static struct dpd_stats __percpu *dpd_stats_pcpu;
+static struct proc_dir_entry *dpd_proc;
+static struct timer_list dpd_timer;
+
+static char *lan_ifname = "veth0";
+static char *wan_ifname = "pppoe-wan";
+module_param(lan_ifname, charp, 0644);
+module_param(wan_ifname, charp, 0644);
+static bool dpd_debug;
+module_param(dpd_debug, bool, 0644);
+
+static struct net_device *dpd_lan;
+static struct net_device *dpd_wan;
+
+static inline u32 dpd_hash(const struct dpd_key *k)
+{
+	return jhash(k, sizeof(*k), 0x9e3779b9);
+}
+
+static inline __be16 dpd_sport(const struct nf_conntrack_tuple *t)
+{
+	return t->dst.protonum == IPPROTO_TCP ? t->src.u.tcp.port : t->src.u.udp.port;
+}
+
+static inline __be16 dpd_dport(const struct nf_conntrack_tuple *t)
+{
+	return t->dst.protonum == IPPROTO_TCP ? t->dst.u.tcp.port : t->dst.u.udp.port;
+}
+
+static struct dpd_flow *dpd_lookup(const struct dpd_key *k)
+{
+	u32 h = dpd_hash(k);
+	/* Learning and the ingress lookup run in the same softirq context, so
+	 * keep the table CPU-local: no cross-core cache-line bouncing and no
+	 * remote spinlock contention on the per-packet path. */
+	struct dpd_shard *s = this_cpu_ptr(dpd_tbl);
+	struct dpd_flow *f;
+
+	spin_lock_bh(&s->locks[h & (DPD_BUCKETS - 1)]);
+	hlist_for_each_entry(f, &s->buckets[h & (DPD_BUCKETS - 1)], node) {
+		if (!memcmp(&f->key, k, sizeof(*k))) {
+			atomic_inc(&f->ref);
+			f->last = jiffies;
+			spin_unlock_bh(&s->locks[h & (DPD_BUCKETS - 1)]);
+			return f;
+		}
+	}
+	spin_unlock_bh(&s->locks[h & (DPD_BUCKETS - 1)]);
+	return NULL;
+}
+
+static void dpd_put(struct dpd_flow *f)
+{
+	atomic_dec(&f->ref);
+}
+
+static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
+			__be32 saddr, __be16 sport, __be32 daddr, __be16 dport,
+			const u8 *dmac, const u8 *smac)
+{
+	u32 h = dpd_hash(k);
+	u32 b = h & (DPD_BUCKETS - 1);
+	struct dpd_shard *s = this_cpu_ptr(dpd_tbl);
+	struct dpd_flow *f;
+
+	spin_lock_bh(&s->locks[b]);
+	hlist_for_each_entry(f, &s->buckets[b], node) {
+		if (!memcmp(&f->key, k, sizeof(*k))) {
+			if (f->out != out) {
+				dev_hold(out);
+				dev_put(f->out);
+				f->out = out;
+			}
+			f->nat = nat;
+			f->saddr = saddr;
+			f->sport = sport;
+			f->daddr = daddr;
+			f->dport = dport;
+			if (dmac)
+				memcpy(f->dmac, dmac, ETH_ALEN);
+			if (smac)
+				memcpy(f->smac, smac, ETH_ALEN);
+			f->last = jiffies;
+			spin_unlock_bh(&s->locks[b]);
+			return;
+		}
+	}
+	f = kzalloc(sizeof(*f), GFP_ATOMIC);
+	if (!f) {
+		spin_unlock_bh(&s->locks[b]);
+		return;
+	}
+	f->key = *k;
+	f->out = out;
+	dev_hold(out);
+	f->nat = nat;
+	f->saddr = saddr;
+	f->sport = sport;
+	f->daddr = daddr;
+	f->dport = dport;
+	if (dmac)
+		memcpy(f->dmac, dmac, ETH_ALEN);
+	if (smac)
+		memcpy(f->smac, smac, ETH_ALEN);
+	f->prime = DPD_PRIME;
+	f->last = jiffies;
+	atomic_set(&f->ref, 0);
+	hlist_add_head(&f->node, &s->buckets[b]);
+	spin_unlock_bh(&s->locks[b]);
+}
+
+static void dpd_timer_fn(struct timer_list *t)
+{
+	int cpu;
+	u32 b;
+
+	for_each_possible_cpu(cpu) {
+		struct dpd_shard *s = per_cpu_ptr(dpd_tbl, cpu);
+
+		for (b = 0; b < DPD_BUCKETS; b++) {
+			struct dpd_flow *f;
+			struct hlist_node *tmp;
+
+			spin_lock_bh(&s->locks[b]);
+			hlist_for_each_entry_safe(f, tmp, &s->buckets[b], node) {
+				if (time_after(jiffies, f->last + DPD_TTL) &&
+				    atomic_read(&f->ref) == 0) {
+					hlist_del(&f->node);
+					dev_put(f->out);
+					kfree_rcu(f, rcu);
+				}
+			}
+			spin_unlock_bh(&s->locks[b]);
+		}
+	}
+	mod_timer(&dpd_timer, jiffies + DPD_TIMER);
+}
+
+/* ---- learning from conntrack after the first packet -------------------- */
+
+static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
+			      const struct nf_hook_state *state)
+{
+	struct nf_conn *ct;
+	enum ip_conntrack_info ctinfo;
+	const struct nf_conntrack_tuple *o, *r;
+	struct dpd_key ok, rk;
+	struct net_device *oi, *oo, *ri, *ro;
+	struct ethhdr *eth;
+	u8 cmac[ETH_ALEN] = {}, rmac[ETH_ALEN] = {};
+	bool have_mac = false;
+	u8 nat_o = 0, nat_r = 0;
+	__be32 os, od, rs, rd;
+	__be16 osp, odp, rsp, rdp;
+
+	if (!state->in || !state->out)
+		return NF_ACCEPT;
+
+	/* The postrouting state->in/out may name the bridge master (br-lan)
+	 * while the ingress fast path is attached to a bridge port / veth.
+	 * Use the configured devices for the flow keys and egress. */
+	if (state->out == dpd_wan) {
+		oi = dpd_lan; oo = dpd_wan; ri = dpd_wan; ro = dpd_lan;
+	} else if (state->in == dpd_wan) {
+		oi = dpd_wan; oo = dpd_lan; ri = dpd_lan; ro = dpd_wan;
+	} else {
+		return NF_ACCEPT;
+	}
+
+	ct = nf_ct_get(skb, &ctinfo);
+	if (dpd_debug)
+		pr_info_ratelimited("dpd-kmod: learn-entry ct=%px confirmed=%d in=%s out=%s\n",
+				    ct, ct ? nf_ct_is_confirmed(ct) : -1,
+				    state->in ? state->in->name : "-",
+				    state->out ? state->out->name : "-");
+	if (!ct || !nf_ct_is_confirmed(ct))
+		return NF_ACCEPT;
+
+	o = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
+	r = &ct->tuplehash[IP_CT_DIR_REPLY].tuple;
+	if (o->dst.protonum != IPPROTO_TCP && o->dst.protonum != IPPROTO_UDP)
+		return NF_ACCEPT;
+
+	if (state->in->type == ARPHRD_ETHER && skb_mac_header_was_set(skb)) {
+		eth = eth_hdr(skb);
+		if ((void *)(eth + 1) <= (void *)skb_end_pointer(skb)) {
+			memcpy(cmac, eth->h_source, ETH_ALEN);
+			memcpy(rmac, eth->h_dest, ETH_ALEN);
+			have_mac = true;
+		}
+	}
+
+	os = o->src.u3.ip;
+	od = o->dst.u3.ip;
+	osp = dpd_sport(o);
+	odp = dpd_dport(o);
+	rs = r->src.u3.ip;
+	rd = r->dst.u3.ip;
+	rsp = dpd_sport(r);
+	rdp = dpd_dport(r);
+
+	/* original direction: the first packet's ingress/egress */
+	memset(&ok, 0, sizeof(ok));
+	ok.ifindex = oi->ifindex;
+	ok.saddr = os;
+	ok.daddr = od;
+	ok.sport = osp;
+	ok.dport = odp;
+	ok.proto = o->dst.protonum;
+	if (os != rd || osp != rdp) {
+		nat_o |= DPD_NAT_SNAT;
+	}
+	if (od != rs || odp != rsp) {
+		nat_o |= DPD_NAT_DNAT;
+	}
+	if (dpd_debug)
+		pr_info_ratelimited("dpd-kmod: learn %pI4:%u -> %pI4:%u proto=%u nat=%u\n",
+				    &os, ntohs(osp), &od, ntohs(odp),
+				    o->dst.protonum, nat_o);
+	dpd_install(&ok, oo, nat_o,
+		    (nat_o & DPD_NAT_SNAT) ? rd : 0,
+		    (nat_o & DPD_NAT_SNAT) ? rdp : 0,
+		    (nat_o & DPD_NAT_DNAT) ? rs : 0,
+		    (nat_o & DPD_NAT_DNAT) ? rsp : 0,
+		    NULL, NULL);
+
+	/* reply direction: the first packet's egress/ingress */
+	memset(&rk, 0, sizeof(rk));
+	rk.ifindex = ri->ifindex;
+	rk.saddr = rs;
+	rk.daddr = rd;
+	rk.sport = rsp;
+	rk.dport = rdp;
+	rk.proto = r->dst.protonum;
+	if (rs != od || rsp != odp)
+		nat_r |= DPD_NAT_SNAT;
+	if (rd != os || rdp != osp)
+		nat_r |= DPD_NAT_DNAT;
+	dpd_install(&rk, ro, nat_r,
+		    (nat_r & DPD_NAT_SNAT) ? od : 0,
+		    (nat_r & DPD_NAT_SNAT) ? odp : 0,
+		    (nat_r & DPD_NAT_DNAT) ? os : 0,
+		    (nat_r & DPD_NAT_DNAT) ? osp : 0,
+		    have_mac ? cmac : NULL,
+		    have_mac ? rmac : NULL);
+
+	return NF_ACCEPT;
+}
+
+/* ---- fast path ---------------------------------------------------------- */
+
+static inline void dpd_nat4(struct sk_buff *skb, struct iphdr *iph,
+			    struct tcphdr *th, struct udphdr *uh,
+			    struct dpd_flow *f)
+{
+	__be32 olds = iph->saddr, oldd = iph->daddr;
+	__be16 oldsp = 0, olddp = 0;
+	__sum16 *l4sum = th ? &th->check : (uh ? &uh->check : NULL);
+	bool udp_nosum = uh && uh->check == 0;
+
+	if (th) {
+		oldsp = th->source;
+		olddp = th->dest;
+	} else if (uh) {
+		oldsp = uh->source;
+		olddp = uh->dest;
+	}
+
+	if (f->nat & DPD_NAT_SNAT) {
+		csum_replace4(&iph->check, olds, f->saddr);
+		if (l4sum && !udp_nosum) {
+			inet_proto_csum_replace4(l4sum, skb, olds, f->saddr, true);
+			inet_proto_csum_replace2(l4sum, skb, oldsp, f->sport, false);
+		}
+		iph->saddr = f->saddr;
+		if (th)
+			th->source = f->sport;
+		else if (uh)
+			uh->source = f->sport;
+	}
+	if (f->nat & DPD_NAT_DNAT) {
+		csum_replace4(&iph->check, oldd, f->daddr);
+		if (l4sum && !udp_nosum) {
+			inet_proto_csum_replace4(l4sum, skb, oldd, f->daddr, true);
+			inet_proto_csum_replace2(l4sum, skb, olddp, f->dport, false);
+		}
+		iph->daddr = f->daddr;
+		if (th)
+			th->dest = f->dport;
+		else if (uh)
+			uh->dest = f->dport;
+	}
+}
+
+static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
+				const struct nf_hook_state *state)
+{
+	struct net_device *in = state->in;
+	struct dpd_key k = {};
+	struct dpd_flow *f;
+	struct ethhdr *eth;
+	struct iphdr *iph;
+	struct tcphdr *th = NULL;
+	struct udphdr *uh = NULL;
+	void *data, *data_end;
+	u32 l3off, l4off, need;
+	__be16 sport, dport;
+
+	if (!skb || !in || (in != dpd_lan && in != dpd_wan)) {
+		DPD_RET(dpd_stats_pcpu, r_dev);
+		return NF_ACCEPT;
+	}
+	if (skb->protocol != htons(ETH_P_IP)) {
+		DPD_RET(dpd_stats_pcpu, r_proto);
+		return NF_ACCEPT;
+	}
+	if (dpd_debug)
+		pr_info_ratelimited("dpd-kmod: ing %s len=%u\n", in->name, skb->len);
+
+	/* NF_NETDEV_INGRESS runs after eth_type_trans(): skb->data already
+	 * points at the network header on both the Ethernet and the PPP WAN
+	 * device, so there is no link header to parse or pull here. */
+	l3off = 0;
+	if (!pskb_may_pull(skb, sizeof(struct iphdr))) {
+		DPD_RET(dpd_stats_pcpu, r_pull);
+		return NF_ACCEPT;
+	}
+	data = skb->data;
+	data_end = data + skb->len;
+	iph = data;
+	if ((void *)(iph + 1) > data_end) {
+		DPD_RET(dpd_stats_pcpu, r_ver);
+		return NF_ACCEPT;
+	}
+	if (iph->version != 4 || iph->ihl < 5) {
+		DPD_RET(dpd_stats_pcpu, r_ver);
+		return NF_ACCEPT;
+	}
+	if (iph->frag_off & htons(IP_MF | IP_OFFSET)) {
+		DPD_RET(dpd_stats_pcpu, r_frag);
+		return NF_ACCEPT;
+	}
+	if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP) {
+		DPD_RET(dpd_stats_pcpu, r_l4);
+		return NF_ACCEPT;
+	}
+	l4off = l3off + (u32)iph->ihl * 4;
+	need = l4off + (iph->protocol == IPPROTO_TCP ?
+			(u32)sizeof(struct tcphdr) : (u32)sizeof(struct udphdr));
+	if (!pskb_may_pull(skb, need)) {
+		DPD_RET(dpd_stats_pcpu, r_l4pull);
+		return NF_ACCEPT;
+	}
+	data = skb->data;
+	data_end = data + skb->len;
+	iph = data + l3off;
+	if (iph->protocol == IPPROTO_TCP) {
+		th = data + l4off;
+		if ((void *)(th + 1) > data_end) {
+			DPD_RET(dpd_stats_pcpu, r_th);
+			return NF_ACCEPT;
+		}
+		sport = th->source;
+		dport = th->dest;
+	} else {
+		uh = data + l4off;
+		if ((void *)(uh + 1) > data_end) {
+			DPD_RET(dpd_stats_pcpu, r_th);
+			return NF_ACCEPT;
+		}
+		sport = uh->source;
+		dport = uh->dest;
+	}
+
+	if (dpd_stats_pcpu) {
+		struct dpd_stats *st = this_cpu_ptr(dpd_stats_pcpu);
+		st->lookups++;
+		if (in == dpd_lan)
+			st->lan++;
+		else
+			st->wan++;
+		if (skb_is_gso(skb))
+			st->gso++;
+		if (skb->len >= 3000)
+			st->big++;
+		else
+			st->small++;
+	}
+	k.ifindex = in->ifindex;
+	k.saddr = iph->saddr;
+	k.daddr = iph->daddr;
+	k.sport = sport;
+	k.dport = dport;
+	k.proto = iph->protocol;
+
+	f = dpd_lookup(&k);
+	if (!f) {
+		if (dpd_stats_pcpu)
+			this_cpu_ptr(dpd_stats_pcpu)->miss++;
+		if (dpd_debug)
+			pr_info_ratelimited("dpd-kmod: miss %s %pI4:%u -> %pI4:%u proto=%u\n",
+					    in->name, &k.saddr, ntohs(k.sport),
+					    &k.daddr, ntohs(k.dport), k.proto);
+		return NF_ACCEPT;
+	}
+	if (dpd_debug)
+		pr_info_ratelimited("dpd-kmod: hit %pI4:%u -> %pI4:%u proto=%u prime=%u\n",
+				    &k.saddr, ntohs(k.sport), &k.daddr,
+				    ntohs(k.dport), k.proto, f->prime);
+	if (f->prime) {
+		if (dpd_stats_pcpu)
+			this_cpu_ptr(dpd_stats_pcpu)->prime++;
+		f->prime--;
+		dpd_put(f);
+		return NF_ACCEPT;
+	}
+	if (iph->ttl <= 1) {
+		dpd_put(f);
+		return NF_ACCEPT;
+	}
+
+	if (dpd_stats_pcpu) {
+		struct dpd_stats *st = this_cpu_ptr(dpd_stats_pcpu);
+		st->hits++;
+		st->fast++;
+	}
+	dpd_nat4(skb, iph, th, uh, f);
+	ip_decrease_ttl(iph);
+
+	if (in == dpd_lan) {
+		/* LAN ingress is already L3; ppp/pppoe adds its own L2. */
+		skb_reset_network_header(skb);
+		skb->mac_len = 0;
+		skb->protocol = htons(ETH_P_IP);
+	} else {
+		/* WAN L3 -> LAN L2 */
+		if (skb_cow_head(skb, ETH_HLEN)) {
+			dpd_put(f);
+			kfree_skb(skb);
+			return NF_STOLEN;
+		}
+		eth = (struct ethhdr *)skb_push(skb, ETH_HLEN);
+		memcpy(eth->h_dest, f->dmac, ETH_ALEN);
+		memcpy(eth->h_source, f->smac, ETH_ALEN);
+		eth->h_proto = htons(ETH_P_IP);
+		skb_reset_mac_header(skb);
+		skb_set_network_header(skb, ETH_HLEN);
+		skb->mac_len = ETH_HLEN;
+		skb->protocol = htons(ETH_P_IP);
+	}
+
+	skb->dev = f->out;
+	skb_dst_drop(skb);
+	dpd_put(f);
+	dev_queue_xmit(skb);
+	return NF_STOLEN;
+}
+
+static struct nf_hook_ops dpd_learn_ops = {
+	.hook		= dpd_learn,
+	.pf		= NFPROTO_IPV4,
+	.hooknum	= NF_INET_POST_ROUTING,
+	.priority	= NF_IP_PRI_LAST,
+};
+
+static struct nf_hook_ops dpd_lan_ops = {
+	.hook		= dpd_ingress,
+	.pf		= NFPROTO_NETDEV,
+	.hooknum	= NF_NETDEV_INGRESS,
+	.priority	= NF_IP_PRI_FIRST,
+};
+
+static struct nf_hook_ops dpd_wan_ops = {
+	.hook		= dpd_ingress,
+	.pf		= NFPROTO_NETDEV,
+	.hooknum	= NF_NETDEV_INGRESS,
+	.priority	= NF_IP_PRI_FIRST,
+};
+
+
+static int dpd_stats_show(struct seq_file *m, void *v)
+{
+	struct dpd_stats tot = {};
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct dpd_stats *st = per_cpu_ptr(dpd_stats_pcpu, cpu);
+
+		tot.lookups += st->lookups;
+		tot.hits += st->hits;
+		tot.prime += st->prime;
+		tot.fast += st->fast;
+		tot.miss += st->miss;
+		tot.gso += st->gso;
+		tot.lan += st->lan;
+		tot.wan += st->wan;
+		tot.big += st->big;
+		tot.small += st->small;
+		seq_printf(m, "cpu%d lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu\n",
+			   cpu, st->lookups, st->hits, st->prime, st->fast,
+			   st->miss, st->gso, st->lan, st->wan, st->big, st->small);
+		seq_printf(m, "  ret dev=%llu proto=%llu pull=%llu ver=%llu frag=%llu l4=%llu l4pull=%llu th=%llu\n",
+			   st->r_dev, st->r_proto, st->r_pull, st->r_ver, st->r_frag,
+			   st->r_l4, st->r_l4pull, st->r_th);
+	}
+	seq_printf(m, "total lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu\n",
+		   tot.lookups, tot.hits, tot.prime, tot.fast, tot.miss, tot.gso,
+		   tot.lan, tot.wan, tot.big, tot.small);
+	return 0;
+}
+
+static int dpd_stats_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, dpd_stats_show, NULL);
+}
+
+static const struct proc_ops dpd_stats_fops = {
+	.proc_open	= dpd_stats_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
+static void dpd_flush(void)
+{
+	int cpu;
+	u32 b;
+
+	for_each_possible_cpu(cpu) {
+		struct dpd_shard *s = per_cpu_ptr(dpd_tbl, cpu);
+
+		for (b = 0; b < DPD_BUCKETS; b++) {
+			struct dpd_flow *f;
+			struct hlist_node *tmp;
+
+			spin_lock_bh(&s->locks[b]);
+			hlist_for_each_entry_safe(f, tmp, &s->buckets[b], node) {
+				hlist_del(&f->node);
+				dev_put(f->out);
+				kfree_rcu(f, rcu);
+			}
+			spin_unlock_bh(&s->locks[b]);
+		}
+	}
+}
+
+static int __init dpd_init(void)
+{
+	int ret, cpu;
+	u32 b;
+
+	dpd_tbl = alloc_percpu(struct dpd_shard);
+	if (!dpd_tbl)
+		return -ENOMEM;
+	dpd_stats_pcpu = alloc_percpu(struct dpd_stats);
+	if (!dpd_stats_pcpu) {
+		free_percpu(dpd_tbl);
+		return -ENOMEM;
+	}
+	dpd_proc = proc_create("dpd_kmod", 0444, init_net.proc_net,
+			       &dpd_stats_fops);
+	for_each_possible_cpu(cpu) {
+		struct dpd_shard *s = per_cpu_ptr(dpd_tbl, cpu);
+
+		for (b = 0; b < DPD_BUCKETS; b++) {
+			INIT_HLIST_HEAD(&s->buckets[b]);
+			spin_lock_init(&s->locks[b]);
+		}
+	}
+
+	timer_setup(&dpd_timer, dpd_timer_fn, 0);
+	mod_timer(&dpd_timer, jiffies + DPD_TIMER);
+
+	ret = nf_register_net_hook(&init_net, &dpd_learn_ops);
+	if (ret) {
+		pr_err("dpd-kmod: learn hook failed: %d\n", ret);
+		goto err_timer;
+	}
+
+	dpd_lan = dev_get_by_name(&init_net, lan_ifname);
+	dpd_wan = dev_get_by_name(&init_net, wan_ifname);
+	if (!dpd_lan || !dpd_wan) {
+		pr_err("dpd-kmod: missing %s/%s\n", lan_ifname, wan_ifname);
+		ret = -ENODEV;
+		goto err_learn;
+	}
+	dpd_lan_ops.dev = dpd_lan;
+	dpd_wan_ops.dev = dpd_wan;
+	ret = nf_register_net_hook(&init_net, &dpd_lan_ops);
+	if (ret) {
+		pr_err("dpd-kmod: LAN ingress hook failed: %d\n", ret);
+		goto err_learn;
+	}
+	ret = nf_register_net_hook(&init_net, &dpd_wan_ops);
+	if (ret) {
+		pr_err("dpd-kmod: WAN ingress hook failed: %d\n", ret);
+		goto err_lan;
+	}
+
+	pr_info("dpd-kmod: loaded (%s <-> %s, prime=%d)\n",
+		lan_ifname, wan_ifname, DPD_PRIME);
+	return 0;
+
+err_lan:
+	nf_unregister_net_hook(&init_net, &dpd_lan_ops);
+err_learn:
+	nf_unregister_net_hook(&init_net, &dpd_learn_ops);
+	if (dpd_lan)
+		dev_put(dpd_lan);
+	if (dpd_wan)
+		dev_put(dpd_wan);
+err_timer:
+	timer_shutdown_sync(&dpd_timer);
+	remove_proc_entry("dpd_kmod", init_net.proc_net);
+	free_percpu(dpd_stats_pcpu);
+	free_percpu(dpd_tbl);
+	return ret;
+}
+
+static void __exit dpd_exit(void)
+{
+	nf_unregister_net_hook(&init_net, &dpd_lan_ops);
+	nf_unregister_net_hook(&init_net, &dpd_wan_ops);
+	nf_unregister_net_hook(&init_net, &dpd_learn_ops);
+	timer_shutdown_sync(&dpd_timer);
+	remove_proc_entry("dpd_kmod", init_net.proc_net);
+	synchronize_rcu();
+	dpd_flush();
+	rcu_barrier();
+	dev_put(dpd_lan);
+	dev_put(dpd_wan);
+	free_percpu(dpd_stats_pcpu);
+	free_percpu(dpd_tbl);
+	pr_info("dpd-kmod: unloaded\n");
+}
+
+module_init(dpd_init);
+module_exit(dpd_exit);
+
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("DPD universal kernel fast path (Phase 2a)");
+MODULE_AUTHOR("kwrum1");

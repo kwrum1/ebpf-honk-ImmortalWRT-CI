@@ -82,6 +82,31 @@ queues），netns 客户端，单流 TCP，PPPoE MTU 1492，`fq_codel`，
   0.1.0-r12`；它去掉了每包邻居查找，但没有改变与 fw4 offload 的吞吐/CPU
   差距。
 
+### dpd-kmod：通用内核快路径（2026-12-06）
+
+`ebpf/dpd-kmod` 是第三条路线：不依赖 XDP/DPDK/驱动，也不使用 fw4
+flowtable。`NF_INET_POST_ROUTING` 从 conntrack 学习 original/reply 五元组与
+NAT 绑定，`NF_NETDEV_INGRESS` 对已建立流做 inline SNAT/DNAT + TTL/checksum，
+然后 `dev_queue_xmit()` 并返回 `NF_STOLEN`。前 8 个包仍走完整栈，让
+conntrack/fw4 完成首包策略。
+
+实验室（VMXNET3/6 vCPU，PPPoE，单流，3 轮中位数 + 交替 A/B）结果：
+
+| 指标 | stock fw4 | fw4 offload | dpd-kmod |
+|---|---:|---:|---:|
+| TCP 下行 | 1947 | 2371 | 2370 |
+| TCP 上行 | 2249 | 2685 | **2778** |
+| 上行 10 s A/B | - | 2661–2672 | **2730–2739（+2.5%）** |
+| 下行 10 s A/B | - | 2323–2372 | **2382–2394（+0.9%）** |
+
+上行是路由器真正控制的方向，模块最慢一轮（2762）仍高于 fw4 最快一轮
+（2726）；下行与 fw4 逐轮同步，瓶颈在外部发送端/AC。两个关键修复：
+`NF_NETDEV_INGRESS` 在 `eth_type_trans()` 之后运行（data 已在 L3，不能按
+以太头解析），以及流表改为 `this_cpu_ptr`（消除跨核 cache/spinlock）。
+模块已加入 `Config/X86.txt`（`CONFIG_PACKAGE_kmod-dpd-kmod=y`），不自动
+加载，由实验室 harness 的 `benchset.sh kmod` 显式加载。详见
+`ebpf/dpd-kmod/README.md`。
+
 镜像现在带 `kmod-nf-flow` / `kmod-nft-offload`；`ebpf-posture` 仍默认
 `flow_offloading=0`（DPD 与 flowtable 二选一，开启 flowtable 后 DPD gate
 会降为 observe）。需要对比或回退时可直接开 fw4 offload。
