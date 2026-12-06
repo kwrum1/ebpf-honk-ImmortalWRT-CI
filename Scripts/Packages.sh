@@ -94,6 +94,17 @@ X86|ROCKCHIP)
 		exit 1
 	fi
 	sh "$GITHUB_WORKSPACE/patches/honk/apply-makefile.sh" ./package/honk/Makefile
+	# The p1 core's `config validate` does not emit runtime.nfqueue_enable, so
+	# the stock control.sh refuses to start honk ("请更新 Honk 核心").  A missing
+	# value means NFQUEUE is off in this build; default it to false instead of
+	# disabling the whole proxy.
+	sed -i 's|^\truntime_nfqueue_enable=$(printf .*|&\n\truntime_nfqueue_enable=${runtime_nfqueue_enable:-false}|' \
+		./package/honk/files/control.sh
+	grep -q 'runtime_nfqueue_enable=${runtime_nfqueue_enable:-false}' \
+		./package/honk/files/control.sh || {
+		echo "!! honk: control.sh nfqueue default anchor moved" >&2
+		exit 1
+	}
 	;;
 esac
 
