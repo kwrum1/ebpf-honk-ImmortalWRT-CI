@@ -48,6 +48,6 @@ CONFIG_TARGET_KERNEL_PARTSIZE=128
 CONFIG_TARGET_ROOTFS_PARTSIZE=1024
 CONFIG_TARGET_ROOTFS_EXT4FS=n
 
-# fw4 flow offload (software flowtable) as the comparison/fallback path.
-CONFIG_PACKAGE_kmod-nf-flow=y
-CONFIG_PACKAGE_kmod-nft-offload=y
+# DPD universal kernel fast path (ebpf/dpd-kmod). Not auto-probed; the
+# harness/Dpd init loads it with the deployment's lan_ifname/wan_ifname.
+CONFIG_PACKAGE_kmod-dpd-kmod=y
