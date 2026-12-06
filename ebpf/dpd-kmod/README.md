@@ -104,6 +104,7 @@ alternating A/B (10 s each, same flow) is the cleaner comparison:
 |---|---:|---:|---:|
 | up (4 rounds) | 2661–2672 (med 2670) | 2730–2739 (med 2737) | **+2.5 %** |
 | down (3 rounds) | 2323–2372 (med 2361) | 2382–2394 (med 2383) | **+0.9 %**, more stable |
+| up, 4 streams | 2938–2954 | 3071–3137 | **+4.5–6.2 %** |
 
 Download rounds track fw4 one-for-one (2408/2256/2369 vs 2425/2231/2372 in the
 matrix), which is the signature of a shared external bottleneck (server TX /

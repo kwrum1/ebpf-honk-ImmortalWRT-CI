@@ -100,7 +100,8 @@ conntrack/fw4 完成首包策略。
 | 下行 10 s A/B | - | 2323–2372 | **2382–2394（+0.9%）** |
 
 上行是路由器真正控制的方向，模块最慢一轮（2762）仍高于 fw4 最快一轮
-（2726）；下行与 fw4 逐轮同步，瓶颈在外部发送端/AC。两个关键修复：
+（2726）；4 流上行 kmod 3071–3137 对 fw4 2938–2954（+4.5–6.2%）。下行与
+fw4 逐轮同步，瓶颈在外部发送端/AC。两个关键修复：
 `NF_NETDEV_INGRESS` 在 `eth_type_trans()` 之后运行（data 已在 L3，不能按
 以太头解析），以及流表改为 `this_cpu_ptr`（消除跨核 cache/spinlock）。
 模块已加入 `Config/X86.txt`（`CONFIG_PACKAGE_kmod-dpd-kmod=y`），不自动
