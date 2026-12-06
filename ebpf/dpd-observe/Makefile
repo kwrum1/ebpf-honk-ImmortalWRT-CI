@@ -13,7 +13,7 @@ define Package/dpd-observe
   CATEGORY:=Network
   SUBMENU:=DPD
   TITLE:=DPD status/telemetry composer
-  DEPENDS:=+dpd-fastpath
+  DEPENDS:=+dpd-ctl
   PKGARCH:=all
 endef
 

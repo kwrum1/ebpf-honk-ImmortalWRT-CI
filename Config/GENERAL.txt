@@ -1,31 +1,17 @@
 # Honk 透明代理核心 + LuCI/Doona
 CONFIG_PACKAGE_honk=y
 CONFIG_PACKAGE_luci-app-honk=y
-# --- DPD-FW P5：插件 + 状态页（Vantage 首页仍只放加速芯片） ---
+# --- DPD-FW：内核 kmod 数据面 + 控制面 ---
+# 旧 TC/eBPF 数据面（dpd-fastpath / einat / einat-sync / napi / router-acl）
+# 已移除：kmod-dpd-kmod 统一做快路径，NAT/防火墙/ACL 交回 fw4。dpd-ctl 提供
+# dpdctl 和开机/热插拔加载脚本。
+CONFIG_PACKAGE_dpd-ctl=y
 CONFIG_PACKAGE_dpd-honk=y
 CONFIG_PACKAGE_dpd-observe=y
-CONFIG_PACKAGE_dpd-napi=y
 CONFIG_PACKAGE_luci-app-dpd=y
-# P3 plugin names (meta; implementation stays in router-acl/qos/dpd-fastpath)
-CONFIG_PACKAGE_dpd-acl=y
 CONFIG_PACKAGE_dpd-qos=y
 CONFIG_PACKAGE_dpd-mwan=y
-# P2.1: einat binding mirror for the accelerated forward half
-CONFIG_PACKAGE_dpd-einat-sync=y
-# P1: event-driven flow manager (epoch bump + conntrack counters)
-CONFIG_PACKAGE_dpdfwd=y
-# --- ebpf 数据面（#18）：TC ingress eBPF 快路径 ---
-# 包不在任何 feed 里。**唯一**的归属地是本仓库的 ebpf/router-dataplane/，
-# 由 Scripts/Packages.sh 在构建前拷进构建树的 package/ebpf/（和第三方仓库
-# 的落地方式一致，只是走本地拷贝而不是 git clone）。找不到就 fail hard。
-CONFIG_PACKAGE_dpd-fastpath=y
-# --- ebpf 数据面（#24）：WAN eBPF ACL / conntrack 逃逸 ---
-# 同样住在 ebpf/router-acl/，由 Scripts/Packages.sh 一起拷进 package/ebpf/。
-# 默认 enabled='1' + mode='guard'：只丢 WAN 上无主的入站（叠加式，fw4/conntrack
-# 照旧）。注意这比 stock OpenWrt 基线**更严**——einat 开着时 fw4 渲染出来的是
-# 一条 WAN→LAN 全放行，真正把无主入站挡在外面的是这里。
-# bypass = 再加 mark + notrack，把 NAT 流从 conntrack 里彻底拿掉（要求 einat 开着）。
-CONFIG_PACKAGE_router-acl=y
+CONFIG_PACKAGE_kmod-dpd-kmod=y
 # --- ebpf 数据面（#22）：单条 qdisc + CAKE ---
 # 住在 ebpf/router-qos/，同样是纯脚本包（不编译任何东西），由 Packages.sh 拷贝。
 # 默认 enabled='1'，且**不做速率整形**：它在 WAN 设备上 replace root qdisc，
@@ -393,7 +379,6 @@ CONFIG_PACKAGE_kmod-sched-cake=y
 #     注意 verify 里**故意不写 uci**：一次瞬时失败不该永久关掉数据面。
 #     要回退到 fw4 masquerade：uci set einat.config.enabled='0' && uci commit
 #     einat && /etc/init.d/einat stop && /etc/init.d/firewall reload
-CONFIG_PACKAGE_einat-ebpf=y
 
 # --- 内核软件 flowtable / nft offload：已按计划砍掉 ---
 #     原来是「计划明确 rejected，但砍不掉」：firewall4/Makefile:25 写死了
@@ -418,7 +403,6 @@ CONFIG_PACKAGE_einat-ebpf=y
 # is stopped or has failed its self-check -- the same state where einat's init
 # hands masquerade back to fw4. Removing it would leave a box with no full-cone
 # NAT on the slow path, so verify-packages.sh requires it on purpose.
-CONFIG_PACKAGE_luci-app-ebpf=y
 # CONFIG_PACKAGE_luci-app-smartdns is not set
 # CONFIG_PACKAGE_luci-app-fullconenat-sonic is not set
 # CONFIG_PACKAGE_luci-app-firewall is not set

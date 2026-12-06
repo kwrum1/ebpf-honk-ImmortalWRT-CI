@@ -38,27 +38,18 @@ honk
 luci-app-honk
 v2ray-geoip
 v2ray-geosite
-dpd-fastpath
-tc-bpf
-bpftool-minimal
-libbpf1
-# P5 插件与 UI：dpd-honk 是唯一的代理插件；dpd-observe 负责状态文档；
-# dpd-napi 负责 NAPI/队列；luci-app-dpd 只做插件页，不复制加速状态页。
+# DPD dataplane: the kernel module and its control plane.  The old TC/eBPF
+# fastpath (dpd-fastpath), its BPF object, einat, einat-sync, napi and
+# router-acl are intentionally NOT part of the image any more.
+kmod-dpd-kmod
+dpd-ctl
+# Plugins and UI: dpd-honk is the only proxy plugin; dpd-observe composes the
+# status document; luci-app-dpd is the plugin page.
 dpd-honk
 dpd-observe
-dpd-napi
 luci-app-dpd
-dpd-acl
 dpd-qos
 dpd-mwan
-dpd-einat-sync
-dpdfwd
-# einat-ebpf 是本基线的 NAT（eBPF 全锥 NAT，挂在 WAN 的 TCX 钩子上）。它是
-# dpd 加速的前置条件：接管一个流会绕过 netfilter，回程能被接受靠的就是 einat
-# 注入 fw4 的那条兜底 WAN→LAN accept。它不在镜像里，加速门禁会（正确地）把模式
-# 降到 observe —— 但那就说明这一版镜像少了核心组件，所以在这里断言它必须在。
-# 行为断言（真的挂上 TCX、自证通过）在 build/qemu-closure.sh 里做。
-einat-ebpf
 firewall4
 # fullconenat-sonic 是**内核** full-cone 的开关（CONFIG_NF_NAT_FULLCONE），不是
 # 数据面 NAT：einat 才是 datapath 的 NAT，而这一包是 einat 停止/自检失败、

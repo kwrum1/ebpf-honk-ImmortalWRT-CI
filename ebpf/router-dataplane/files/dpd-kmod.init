@@ -1,0 +1,90 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# DPD kernel fast path (dpd_kmod) loader.
+#
+# The module is attached to the *LAN ports* (bridge ports, not br-lan: the
+# bridge master never receives the bridged frame at NF_NETDEV_INGRESS) and to
+# the WAN L3 device (pppoe-wan on PPPoE, the routed device otherwise).  Device
+# names are resolved from netifd at start and on every ifup/ifdown through the
+# hotplug hook, so PPPoE redials and bridge changes are covered.
+#
+# Configuration: /etc/config/dpd_kmod
+#   enabled      0/1
+#   lan_ifnames  'auto' or a space/comma list of ports
+#   wan_ifname   'auto' or a device
+#   wan_ifname2  optional second WAN (multi-WAN)
+#   prime        packets of a new flow that still walk the stack (default 8)
+#   slow_mark    ct/skb mark bits that force the slow path (0 = off)
+#   shard_max    0 = auto from RAM, or entries per CPU shard
+#   learn_rate   new flows/s per CPU (0 = unlimited)
+
+START=95
+STOP=05
+USE_PROCD=1
+
+MODULE=dpd_kmod
+PROC=/proc/net/dpd_kmod
+
+lan_ports() {
+	local dev="$1" p
+	[ -n "$dev" ] || return 1
+	if [ -d "/sys/class/net/$dev/brif" ]; then
+		for p in /sys/class/net/$dev/brif/*; do
+			[ -e "$p" ] || continue
+			basename "$p"
+		done
+	else
+		echo "$dev"
+	fi
+}
+
+iface_l3() {
+	local ifn="$1" dev
+	dev=$(ubus call network.interface."$ifn" status 2>/dev/null | \
+		jsonfilter -e '@.l3_device' 2>/dev/null)
+	[ -n "$dev" ] || dev=$(uci -q get network."$ifn".device)
+	[ -n "$dev" ] || dev=$(uci -q get network."$ifn".ifname)
+	echo "$dev"
+}
+
+load_module() {
+	local enabled lan wan wan2 prime slow smax lrate
+	config_load dpd_kmod
+	config_get_bool enabled main enabled 1
+	[ "$enabled" = 1 ] || return 0
+	config_get lan main lan_ifnames auto
+	config_get wan main wan_ifname auto
+	config_get wan2 main wan_ifname2 ''
+	config_get prime main prime 8
+	config_get slow main slow_mark 0
+	config_get smax main shard_max 0
+	config_get lrate main learn_rate 4096
+
+	[ "$lan" = auto ] && lan=$(lan_ports "$(iface_l3 lan)")
+	[ "$wan" = auto ] && wan=$(iface_l3 wan)
+	lan=$(printf '%s' "$lan" | tr ' ' ',')
+	[ -n "$lan" ] || { logger -t dpd-kmod "no LAN device, not loading"; return 1; }
+	[ -n "$wan" ] || { logger -t dpd-kmod "no WAN device, not loading"; return 1; }
+
+	rmmod "$MODULE" 2>/dev/null
+	modprobe "$MODULE" \
+		lan_ifnames="$lan" wan_ifname="$wan" \
+		${wan2:+wan_ifname2="$wan2"} \
+		dpd_prime="$prime" dpd_slow_mark="$slow" \
+		dpd_shard_max="$smax" dpd_learn_rate="$lrate" || {
+		logger -t dpd-kmod "modprobe failed (lan=$lan wan=$wan)"; return 1; }
+	logger -t dpd-kmod "loaded lan=$lan wan=$wan${wan2:+ wan2=$wan2}"
+}
+
+start_service() { load_module; }
+stop_service() { rmmod "$MODULE" 2>/dev/null; }
+
+status() {
+	if [ -r "$PROC" ]; then
+		echo "running: $(grep -m1 '^flows' "$PROC")"
+	else
+		echo "stopped"
+		return 1
+	fi
+}

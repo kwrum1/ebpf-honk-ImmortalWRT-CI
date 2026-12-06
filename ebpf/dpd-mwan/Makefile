@@ -13,7 +13,7 @@ define Package/dpd-mwan
   CATEGORY:=Network
   SUBMENU:=DPD
   TITLE:=DPD multi-WAN plugin (ebpf-mwan)
-  DEPENDS:=+dpd-fastpath
+  DEPENDS:=+dpd-ctl
   PKGARCH:=all
 endef
 

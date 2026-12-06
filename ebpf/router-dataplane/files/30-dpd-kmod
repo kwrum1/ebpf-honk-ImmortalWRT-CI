@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Reload dpd_kmod when the WAN L3 device or a LAN bridge port changes.  PPPoE
+# destroys and recreates pppoe-wan on every redial, and a bridge port may be
+# added/removed at runtime; the module holds device references from load time,
+# so a restart is the safe response.  Debounce: netifd emits several events for
+# one link change.
+[ -n "$ACTION" ] || exit 0
+case "$ACTION" in
+ifup|ifdown|ifupdate) ;;
+*) exit 0 ;;
+esac
+case "$INTERFACE" in
+lan|wan|wan2) ;;
+*) exit 0 ;;
+esac
+
+[ -e /tmp/.dpd-kmod-hotplug ] && exit 0
+: > /tmp/.dpd-kmod-hotplug
+(
+	sleep 2
+	rm -f /tmp/.dpd-kmod-hotplug
+	/etc/init.d/dpd-kmod restart >/dev/null 2>&1
+) &

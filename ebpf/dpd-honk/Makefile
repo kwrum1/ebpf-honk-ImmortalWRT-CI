@@ -13,7 +13,7 @@ define Package/dpd-honk
   CATEGORY:=Network
   SUBMENU:=DPD
   TITLE:=DPD honk proxy plugin (control plane only)
-  DEPENDS:=+dpd-fastpath +honk
+  DEPENDS:=+dpd-ctl +honk
   PKGARCH:=all
 endef
 
