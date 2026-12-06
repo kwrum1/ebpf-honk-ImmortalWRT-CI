@@ -27,6 +27,9 @@ define KernelPackage/dpd-kmod
   TITLE:=DPD universal kernel fast path
   DEPENDS:=+kmod-nf-conntrack +kmod-nf-nat
   FILES:=$(PKG_BUILD_DIR)/dpd_kmod.ko
+  # Loaded by /etc/init.d/dpd-kmod with the real device names; the default
+  # parameters (veth0/pppoe-wan) only produce a noisy boot failure.
+  AUTOLOAD:=
 endef
 
 define KernelPackage/dpd-kmod/description

@@ -68,12 +68,17 @@ load_module() {
 	[ -n "$wan" ] || { logger -t dpd-kmod "no WAN device, not loading"; return 1; }
 
 	rmmod "$MODULE" 2>/dev/null
-	modprobe "$MODULE" \
+	# insmod, not modprobe: on this image the kmodloader wrapper drops the
+	# module parameters and the module falls back to veth0/pppoe-wan.
+	ko="/lib/modules/$(uname -r)/$MODULE.ko"
+	[ -f "$ko" ] || ko=$(find /lib/modules -name "$MODULE.ko" 2>/dev/null | head -1)
+	[ -n "$ko" ] || { logger -t dpd-kmod "module file not found"; return 1; }
+	insmod "$ko" \
 		lan_ifnames="$lan" wan_ifname="$wan" \
 		${wan2:+wan_ifname2="$wan2"} \
 		dpd_prime="$prime" dpd_slow_mark="$slow" \
 		dpd_shard_max="$smax" dpd_learn_rate="$lrate" || {
-		logger -t dpd-kmod "modprobe failed (lan=$lan wan=$wan)"; return 1; }
+		logger -t dpd-kmod "insmod failed (lan=$lan wan=$wan)"; return 1; }
 	logger -t dpd-kmod "loaded lan=$lan wan=$wan${wan2:+ wan2=$wan2}"
 }
 
