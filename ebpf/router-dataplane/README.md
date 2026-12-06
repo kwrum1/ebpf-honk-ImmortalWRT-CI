@@ -509,13 +509,14 @@ MTU 是 1492：前 8 个包仍走 fw4，SYN 的 MSS 会先被 `maxseg size set r
 失去这层保护。auto_tune 的下限也是 8，短流占比高时只会把阈值继续抬高，
 不会降到 8 以下。
 
-**2026-12-06 三模式对比**（同床、单流、3 轮中位数）：fw4 flow offload
-29.7%/29.9% busy（下/上）、DPD 35.3%/37.7%、纯 fw4 34.5%/29.1%；
-下行三者等价，上行 fw4/DPD 约 +7-9%。DPD 上传已从每包
-`bpf_redirect_neigh` 改为 `bpf_skb_pull_data(ETH_HLEN)` +
-`bpf_redirect`：上传 1035 Mbit/s、softirq 29.0%（旧 30.1%）、满载尾延迟
-3.1 ms（旧 4.9 ms），无回归；`bpf_skb_adjust_room` 变体曾出现 TCP 上传
-0 字节，已弃用。
+**2026-12-06 VMXNET3 三模式复测**（DUT 6 vCPU / 6 queues，AC 4 vCPU，
+单流，3 轮中位数）：fw4 flow offload 2357/2713 Mbit/s，DPD 2084/2597；
+busy/Gbps fw4 8.6/7.0，DPD 10.3/9.1；DPD 比纯 fw4 快 7.6%/14.5%，但仍
+落后 fw4 offload 13.1%/4.5%。DPD 的 einat TCX + TC 每包成本是主因；
+ppp 上传的 `bpf_skb_pull_data` + `bpf_redirect` 已去掉每包邻居查找，但
+没有改变与 fw4 offload 的吞吐/CPU 差距。若只按转发性能，当前 DPD 架构
+应让位给内核 flowtable；DPD 只保留策略/遥测/代理接管，或做
+flowtable-backed 重构。
 
 ## 3. 文件
 

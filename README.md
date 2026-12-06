@@ -49,33 +49,38 @@ Scripts/             Packages.sh / Handles.sh / Settings.sh
 
 ## 最近更新（2026-12-06）
 
-### 三种转发路径对比（不上 DPD / fw4 flow offload / DPD）
+### VMXNET3 三模式复测（2026-12-06）
 
-测试床：ESXi 两台 x86 VM（DUT 4 vCPU、PPPoE AC 4 vCPU），netns 客户端，
-单流 TCP，PPPoE MTU 1492，`fq_codel`，`dpd-napi`/IRQ 设置三模式一致；每模式
-3 轮取中位数。
+测试床：ESXi 两台 x86 VM，VMXNET3（DUT 6 vCPU / 6 queues，AC 4 vCPU / 4
+queues），netns 客户端，单流 TCP，PPPoE MTU 1492，`fq_codel`，
+`dpd-napi`/IRQ 三模式一致；每模式 3 轮中位数。早期 e1000/4vCPU 数据已废弃：
+它把 DUT 差异掩盖在网卡/AC 上限里。
 
-| 指标 | 不开 DPD（纯 fw4） | fw4 flow offload | DPD stateful（优化后） |
+| 指标 | 不开 DPD（纯 fw4） | fw4 flow offload | DPD stateful（r12） |
 |---|---:|---:|---:|
-| TCP 下行 | 1416 Mbit/s | 1401 | 1415 |
-| TCP 上行 | 967 | 1055 | 1035 |
-| 路由器 busy 下行/上行 | 34.5% / 29.1% | 29.7% / 29.9% | 35.3% / 37.7% |
-| 路由器 softirq 下行/上行 | 31.7% / 27.1% | 26.9% / 27.8% | 32.1% / 29.0% |
-| 空闲 ping avg | 0.6 ms | 0.6 | 0.6 |
-| 满载 ping avg / max | 1.7 / 3.2 ms | 1.9 / 3.7 | 1.8 / 3.1 |
-| 短 HTTPS avg / p95 | 10.97 / 11.77 ms | 10.88 / 11.79 | 11.11 / 12.43 |
+| TCP 下行 | 1936 Mbit/s | **2357** | 2084 |
+| TCP 上行 | 2269 | **2713** | 2597 |
+| busy 下行/上行 | 19.2% / 18.0% | 20.3% / 19.1% | 21.5% / 23.6% |
+| busy / Gbps 下行/上行 | 9.9 / 7.9 | **8.6 / 7.0** | 10.3 / 9.1 |
+| softirq 下行/上行 | 16.9% / 15.2% | 18.2% / 16.3% | 18.2% / 16.7% |
+| 空闲 ping avg | 0.5 ms | 0.5 | 0.5 |
+| 满载 ping avg / max | 1.1 / 3.8 ms | 1.1 / 3.6 | 1.0 / 2.4 ms |
+| 短 HTTPS avg / p95 | 10.81 / 11.97 ms | **10.39 / 11.30** | 10.86 / 11.71 ms |
 
-- 下行三者等价（受单流/单队列 e1000 与 AC 端限制）；fw4/DPD 把上行从
-  ~967 提到 ~1035-1055 Mbit/s。
-- **CPU 上 fw4 flow offload 最优**：下行/上行 29.7% / 29.9% busy，DPD 为
-  35.3% / 37.7%。DPD 的 einat TCX + TC 路径每包成本仍高于内核 flowtable。
-- DPD 下载走 L2 `bpf_redirect`（`cls=l2`）；上传已改为
-  `bpf_skb_pull_data(ETH_HLEN)` + `bpf_redirect`，去掉每包
-  `bpf_redirect_neigh`/邻居查找。实测上传 1035 Mbit/s、softirq 29.0%
-  （旧 30.1%）、满载尾延迟 3.1 ms（旧 4.9 ms），无回归。
-  `bpf_skb_adjust_room` 变体曾出现 TCP 上传 0 字节，已弃用。
-- 架构结论：plain forwarding 交给内核 flowtable 仍是本实验室的最低 CPU
-  路径；DPD 应保留策略/遥测/代理接管，或继续降低 einat+TC 的每包成本。
+- fw4 offload 下行/上行都领先：比纯 fw4 **+21.7% / +19.6%**，比 DPD
+  **+13.1% / +4.5%**。
+- DPD 比纯 fw4 快 **+7.6% / +14.5%**，但 CPU/Gbps 最高；einat TCX + TC 的
+  每包成本在 VMXNET3 多队列下更明显。DPD 满载 ping max 最低（2.4 ms），
+  但吞吐和 CPU 效率都落后 fw4 offload。
+- **结论：如果只按转发性能，当前 DPD+einat 架构在 x86/VMXNET3 上打不过
+  fw4 flow offload。** DPD 要继续有意义，只有两条路：
+  1. plain forwarding 交给内核 flowtable，DPD 只做策略/遥测/代理接管
+     （性能 = fw4，DPD 不再做加速）；
+  2. 做 flowtable-backed DPD，或去掉 einat TCX 的每包成本（架构重构）。
+  否则应默认 fw4 offload，DPD 仅 observe。
+- ppp 上传的 `bpf_skb_pull_data` + `bpf_redirect` 优化已在 `dpd-fastpath
+  0.1.0-r12`；它去掉了每包邻居查找，但没有改变与 fw4 offload 的吞吐/CPU
+  差距。
 
 镜像现在带 `kmod-nf-flow` / `kmod-nft-offload`；`ebpf-posture` 仍默认
 `flow_offloading=0`（DPD 与 flowtable 二选一，开启 flowtable 后 DPD gate
