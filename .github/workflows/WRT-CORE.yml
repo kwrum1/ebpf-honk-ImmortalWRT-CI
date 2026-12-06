@@ -426,12 +426,8 @@ jobs:
 
           ABI=$(grep -oP '^#define DPD_ABI_VERSION\s+\K[0-9]+' "$GITHUB_WORKSPACE/ebpf/router-dataplane/src/dpd_common.h" 2>/dev/null || echo "unknown")
           # Hashed before `make clean` (Machine Information).
-          OBJ_SHA="${WRT_OBJ_SHA:-none}"
-          OBJ_SIZE="${WRT_OBJ_SIZE:-0}"
           SRC_SHA=$(cd "$GITHUB_WORKSPACE/ebpf" && find . -type f -name '*.c' -o -type f -name '*.h' | sort | xargs sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
           CLANG_VER=$(clang --version | head -1)
-          LIBBPF_VER=$(pkg-config --modversion libbpf 2>/dev/null || echo "unknown")
-          EINAT_BIN=$(sed -n 's|^[[:space:]]*EINAT_ASSET:=\(einat-[^[:space:]]*\)|\1|p' "$GITHUB_WORKSPACE/ebpf/einat-ebpf/Makefile" 2>/dev/null | head -1)
 
           {
             echo "config        $WRT_CONFIG"
@@ -442,21 +438,19 @@ jobs:
             echo "commit_date   $WRT_HASH_DATE"
             echo "target        $WRT_TARGET"
             echo "kernel        $WRT_KVER"
-            echo "ebpf_abi      $ABI"
-            echo "ebpf_object   sha256=$OBJ_SHA size=$OBJ_SIZE"
-            echo "ebpf_src_tree sha256=$SRC_SHA"
-            echo "einat_bin     ${EINAT_BIN:-none}"
+            echo "datapath      dpd_kmod (kmod) + dpdctl"
+            echo "dpd_abi       $ABI"
+            echo "dpd_src_tree  sha256=$SRC_SHA"
             echo "clang         $CLANG_VER"
-            echo "libbpf        $LIBBPF_VER"
             echo "built_at      $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } | tee ./upload/provenance-"$WRT_CONFIG".txt
 
-          echo "WRT_PROV=abi=$ABI object=${OBJ_SHA:0:16} src=$WRT_HASH" >> $GITHUB_ENV
-          # Decide from the *target*, not from whether an object was found:
-          # X86/ROCKCHIP always ship the eBPF layer.
+          echo "WRT_PROV=dpd_kmod abi=$ABI src=$WRT_HASH" >> $GITHUB_ENV
+          # X86/ROCKCHIP ship the kernel kmod dataplane; there is no eBPF/TC
+          # fastpath or BPF object in the image any more.
           case "$WRT_CONFIG" in
           X86 | ROCKCHIP)
-            echo "WRT_PROV_LINE=eBPF 数据面：abi=$ABI object=${OBJ_SHA:0:16} src=$WRT_HASH" >> $GITHUB_ENV
+            echo "WRT_PROV_LINE=数据面：dpd_kmod（kmod）+ dpdctl；无 eBPF/TC 快路径；dpdctl abi=$ABI src=$WRT_HASH" >> $GITHUB_ENV
             ;;
           *)
             echo "WRT_PROV_LINE=数据面：平台原厂（PPE/NSS），本镜像不含 ebpf/ 数据面" >> $GITHUB_ENV
