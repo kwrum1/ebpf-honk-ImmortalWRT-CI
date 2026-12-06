@@ -40,6 +40,9 @@
 #include <net/neighbour.h>
 #include <net/route.h>
 #include <linux/if_bridge.h>
+#include <linux/uaccess.h>
+#include <linux/inet.h>
+#include <net/sock.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 
@@ -48,6 +51,9 @@
 static int dpd_prime = DPD_PRIME;
 module_param(dpd_prime, int, 0644);
 MODULE_PARM_DESC(dpd_prime, "Packets per flow that still traverse the stack (default 8)");
+static uint dpd_slow_mark = 0;
+module_param(dpd_slow_mark, uint, 0644);
+MODULE_PARM_DESC(dpd_slow_mark, "skb/ct mark bits that force the slow path (0 disables)");
 #define DPD_TTL		(30 * HZ)
 #define DPD_TIMER	(5 * HZ)
 
@@ -77,6 +83,11 @@ struct dpd_flow {
 	struct rcu_head rcu;
 };
 
+struct dpd_ing {
+	struct dpd_key key;
+	int ifindex;
+};
+
 struct dpd_shard {
 	struct hlist_head buckets[DPD_BUCKETS];
 	spinlock_t locks[DPD_BUCKETS];
@@ -85,13 +96,14 @@ struct dpd_shard {
 struct dpd_stats {
 	u64 lookups, hits, prime, fast, miss, gso;
 	u64 lan, wan, big, small;
-	u64 r_dev, r_proto, r_pull, r_ver, r_frag, r_l4, r_l4pull, r_th;
+	u64 r_dev, r_proto, r_pull, r_ver, r_frag, r_l4, r_l4pull, r_th, r_slow;
 };
 
 #define DPD_RET(st, why) do { if (dpd_stats_pcpu) this_cpu_ptr(dpd_stats_pcpu)->why++; } while (0)
 
 static struct dpd_shard __percpu *dpd_tbl;
 static struct dpd_stats __percpu *dpd_stats_pcpu;
+static struct dpd_ing __percpu *dpd_ing_tbl;
 static struct proc_dir_entry *dpd_proc;
 static struct timer_list dpd_timer;
 
@@ -187,6 +199,27 @@ static inline __be16 dpd_sport(const struct nf_conntrack_tuple *t)
 static inline __be16 dpd_dport(const struct nf_conntrack_tuple *t)
 {
 	return t->dst.protonum == IPPROTO_TCP ? t->dst.u.tcp.port : t->dst.u.udp.port;
+}
+
+static void dpd_ing_save(const struct dpd_key *k, int ifindex)
+{
+	struct dpd_ing *e = this_cpu_ptr(dpd_ing_tbl);
+	struct dpd_key t = *k;
+
+	t.ifindex = 0;
+	e->key = t;
+	e->ifindex = ifindex;
+}
+
+static int dpd_ing_load(const struct dpd_key *k)
+{
+	struct dpd_ing *e = this_cpu_ptr(dpd_ing_tbl);
+	struct dpd_key t = *k;
+
+	t.ifindex = 0;
+	if (!memcmp(&e->key, &t, sizeof(t)))
+		return e->ifindex;
+	return 0;
 }
 
 static struct dpd_flow *dpd_lookup(const struct dpd_key *k)
@@ -383,6 +416,8 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 				    state->out ? state->out->name : "-");
 	if (!ct || !nf_ct_is_confirmed(ct))
 		return NF_ACCEPT;
+	if (dpd_slow_mark && (ct->mark & dpd_slow_mark))
+		return NF_ACCEPT;
 
 	o = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
 	r = &ct->tuplehash[IP_CT_DIR_REPLY].tuple;
@@ -391,19 +426,21 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 
 	/* LAN-side L2 header: only when the packet came from the LAN.  The
 	 * postrouting skb still carries the original Ethernet frame. */
-	if (!dpd_is_wan(state->in) && state->in->type == ARPHRD_ETHER &&
-	    skb_mac_header_was_set(skb)) {
-		eth = eth_hdr(skb);
-		if ((void *)(eth + 1) <= (void *)skb_end_pointer(skb)) {
+	if (!dpd_is_wan(state->in) && state->in->type == ARPHRD_ETHER) {
+		/* A stolen/forwarded skb may no longer have mac_header set (the
+		 * old eBPF TC used to set it).  The L2 header still sits right
+		 * before skb->data on this path, so fall back to it. */
+		if (skb_mac_header_was_set(skb))
+			eth = eth_hdr(skb);
+		else if (skb->data >= skb->head + ETH_HLEN)
+			eth = (struct ethhdr *)(skb->data - ETH_HLEN);
+		else
+			eth = NULL;
+		if (eth && (void *)(eth + 1) <= (void *)skb_end_pointer(skb)) {
 			memcpy(cmac, eth->h_source, ETH_ALEN);
 			memcpy(rmac, eth->h_dest, ETH_ALEN);
 			have_mac = true;
 		}
-	}
-
-	if (!oi) {
-		oi = dpd_lan_for_skb(skb, state, have_mac ? cmac : NULL);
-		ro = oi;
 	}
 
 	os = o->src.u3.ip;
@@ -414,6 +451,26 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 	rd = r->dst.u3.ip;
 	rsp = dpd_sport(r);
 	rdp = dpd_dport(r);
+
+	/* Resolve the LAN port from the ingress-side record now that the
+	 * original tuple is known.  This must run after os/od/osp/odp are
+	 * filled in; postrouting only sees the bridge master (br-lan) as
+	 * state->in, so skb_iif is useless here. */
+	if (!oi) {
+		struct dpd_key ik = {};
+		int ing_if;
+
+		ik.saddr = os;
+		ik.daddr = od;
+		ik.sport = osp;
+		ik.dport = odp;
+		ik.proto = o->dst.protonum;
+		ing_if = dpd_ing_load(&ik);
+		oi = ing_if ? dpd_lan_by_ifindex(ing_if) : NULL;
+		if (!oi || oi->ifindex != ing_if)
+			oi = dpd_lan_for_skb(skb, state, have_mac ? cmac : NULL);
+		ro = oi;
+	}
 
 	/* original direction: the first packet's ingress/egress */
 	memset(&ok, 0, sizeof(ok));
@@ -569,6 +626,15 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 		DPD_RET(dpd_stats_pcpu, r_proto);
 		return NF_ACCEPT;
 	}
+	/* tproxy/sk_assign and honk/ACL marks must stay on the stack.  A
+	 * proxied flow is delivered locally; accelerating it would bypass the
+	 * proxy and leak the connection. */
+	if ((skb->sk && skb->sk->sk_family == AF_INET) ||
+	    (skb->sk && skb->sk->sk_family == AF_INET6) ||
+	    (dpd_slow_mark && (skb->mark & dpd_slow_mark))) {
+		DPD_RET(dpd_stats_pcpu, r_slow);
+		return NF_ACCEPT;
+	}
 	if (dpd_debug)
 		pr_info_ratelimited("dpd-kmod: ing %s len=%u\n", in->name, skb->len);
 
@@ -647,6 +713,7 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 	k.sport = sport;
 	k.dport = dport;
 	k.proto = iph->protocol;
+	dpd_ing_save(&k, in->ifindex);
 
 	f = dpd_lookup(&k);
 	if (!f) {
@@ -736,6 +803,26 @@ static struct nf_hook_ops dpd_ing_ops[DPD_MAX_LAN + DPD_MAX_WAN];
 static int dpd_n_ing_ops;
 
 
+static int dpd_flows_count(void)
+{
+	int cpu, n = 0;
+	u32 b;
+
+	for_each_possible_cpu(cpu) {
+		struct dpd_shard *s = per_cpu_ptr(dpd_tbl, cpu);
+
+		for (b = 0; b < DPD_BUCKETS; b++) {
+			struct dpd_flow *f;
+
+			spin_lock_bh(&s->locks[b]);
+			hlist_for_each_entry(f, &s->buckets[b], node)
+				n++;
+			spin_unlock_bh(&s->locks[b]);
+		}
+	}
+	return n;
+}
+
 static int dpd_stats_show(struct seq_file *m, void *v)
 {
 	struct dpd_stats tot = {};
@@ -757,13 +844,14 @@ static int dpd_stats_show(struct seq_file *m, void *v)
 		seq_printf(m, "cpu%d lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu\n",
 			   cpu, st->lookups, st->hits, st->prime, st->fast,
 			   st->miss, st->gso, st->lan, st->wan, st->big, st->small);
-		seq_printf(m, "  ret dev=%llu proto=%llu pull=%llu ver=%llu frag=%llu l4=%llu l4pull=%llu th=%llu\n",
+		seq_printf(m, "  ret dev=%llu proto=%llu pull=%llu ver=%llu frag=%llu l4=%llu l4pull=%llu th=%llu slow=%llu\n",
 			   st->r_dev, st->r_proto, st->r_pull, st->r_ver, st->r_frag,
-			   st->r_l4, st->r_l4pull, st->r_th);
+			   st->r_l4, st->r_l4pull, st->r_th, st->r_slow);
 	}
 	seq_printf(m, "total lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu\n",
 		   tot.lookups, tot.hits, tot.prime, tot.fast, tot.miss, tot.gso,
 		   tot.lan, tot.wan, tot.big, tot.small);
+	seq_printf(m, "flows=%d\n", dpd_flows_count());
 	return 0;
 }
 
@@ -772,9 +860,68 @@ static int dpd_stats_open(struct inode *inode, struct file *file)
 	return single_open(file, dpd_stats_show, NULL);
 }
 
+static void dpd_flush(void);
+
+static void dpd_delete_tuple(u8 proto, __be32 saddr, __be16 sport,
+			     __be32 daddr, __be16 dport)
+{
+	int cpu;
+	u32 b;
+
+	for_each_possible_cpu(cpu) {
+		struct dpd_shard *s = per_cpu_ptr(dpd_tbl, cpu);
+
+		for (b = 0; b < DPD_BUCKETS; b++) {
+			struct dpd_flow *f;
+			struct hlist_node *tmp;
+
+			spin_lock_bh(&s->locks[b]);
+			hlist_for_each_entry_safe(f, tmp, &s->buckets[b], node) {
+				if (f->key.proto != proto ||
+				    f->key.saddr != saddr || f->key.sport != sport ||
+				    f->key.daddr != daddr || f->key.dport != dport)
+					continue;
+				if (atomic_read(&f->ref) != 0)
+					continue;
+				hlist_del(&f->node);
+				dev_put(f->out);
+				kfree_rcu(f, rcu);
+			}
+			spin_unlock_bh(&s->locks[b]);
+		}
+	}
+}
+
+static ssize_t dpd_stats_write(struct file *file, const char __user *ubuf,
+			       size_t len, loff_t *ppos)
+{
+	char buf[160];
+	unsigned int proto, sport, dport;
+	char sa[32], da[32];
+
+	if (len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = 0;
+
+	if (!strncmp(buf, "flush", 5)) {
+		dpd_flush();
+		return len;
+	}
+	if (sscanf(buf, "delete %u %31s %u %31s %u",
+		   &proto, sa, &sport, da, &dport) == 5) {
+		dpd_delete_tuple((u8)proto, in_aton(sa), htons(sport),
+				 in_aton(da), htons(dport));
+		return len;
+	}
+	return -EINVAL;
+}
+
 static const struct proc_ops dpd_stats_fops = {
 	.proc_open	= dpd_stats_open,
 	.proc_read	= seq_read,
+	.proc_write	= dpd_stats_write,
 	.proc_lseek	= seq_lseek,
 	.proc_release	= single_release,
 };
@@ -793,6 +940,8 @@ static void dpd_flush(void)
 
 			spin_lock_bh(&s->locks[b]);
 			hlist_for_each_entry_safe(f, tmp, &s->buckets[b], node) {
+				if (atomic_read(&f->ref) != 0)
+					continue;
 				hlist_del(&f->node);
 				dev_put(f->out);
 				kfree_rcu(f, rcu);
@@ -801,6 +950,21 @@ static void dpd_flush(void)
 		}
 	}
 }
+
+static int dpd_netdev_event(struct notifier_block *nb, unsigned long event,
+			    void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+
+	if (dev && dpd_is_wan(dev) &&
+	    (event == NETDEV_DOWN || event == NETDEV_UNREGISTER))
+		dpd_flush();
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block dpd_netdev_nb = {
+	.notifier_call = dpd_netdev_event,
+};
 
 static int __init dpd_init(void)
 {
@@ -811,9 +975,15 @@ static int __init dpd_init(void)
 	dpd_tbl = alloc_percpu(struct dpd_shard);
 	if (!dpd_tbl)
 		return -ENOMEM;
+	dpd_ing_tbl = alloc_percpu(struct dpd_ing);
+	if (!dpd_ing_tbl) {
+		free_percpu(dpd_tbl);
+		return -ENOMEM;
+	}
 	dpd_stats_pcpu = alloc_percpu(struct dpd_stats);
 	if (!dpd_stats_pcpu) {
 		free_percpu(dpd_tbl);
+		free_percpu(dpd_ing_tbl);
 		return -ENOMEM;
 	}
 	dpd_proc = proc_create("dpd_kmod", 0444, init_net.proc_net,
@@ -889,6 +1059,12 @@ static int __init dpd_init(void)
 		dpd_n_ing_ops++;
 	}
 
+	ret = register_netdevice_notifier(&dpd_netdev_nb);
+	if (ret) {
+		pr_err("dpd-kmod: netdev notifier failed: %d\n", ret);
+		goto err_ing;
+	}
+
 	if (dpd_prime < 0)
 		dpd_prime = 0;
 	else if (dpd_prime > 64)
@@ -918,6 +1094,7 @@ err_timer:
 	timer_shutdown_sync(&dpd_timer);
 	remove_proc_entry("dpd_kmod", init_net.proc_net);
 	free_percpu(dpd_stats_pcpu);
+	free_percpu(dpd_ing_tbl);
 	free_percpu(dpd_tbl);
 	return ret;
 }
@@ -930,6 +1107,7 @@ static void __exit dpd_exit(void)
 		dpd_n_ing_ops--;
 		nf_unregister_net_hook(&init_net, &dpd_ing_ops[dpd_n_ing_ops]);
 	}
+	unregister_netdevice_notifier(&dpd_netdev_nb);
 	nf_unregister_net_hook(&init_net, &dpd_learn_ops);
 	timer_shutdown_sync(&dpd_timer);
 	remove_proc_entry("dpd_kmod", init_net.proc_net);
@@ -943,6 +1121,7 @@ static void __exit dpd_exit(void)
 		if (dpd_wans[i])
 			dev_put(dpd_wans[i]);
 	free_percpu(dpd_stats_pcpu);
+	free_percpu(dpd_ing_tbl);
 	free_percpu(dpd_tbl);
 	pr_info("dpd-kmod: unloaded\n");
 }

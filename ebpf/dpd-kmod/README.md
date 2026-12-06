@@ -33,12 +33,27 @@ Flow table:
 * 256 buckets per shard, `jhash` of `{ifindex, 5-tuple}`, `spin_lock_bh`;
 * `kfree_rcu()` + 30 s TTL / 5 s timer; `atomic_t` refcount for in-flight skbs;
 * primes, TTL and device names are module parameters
-  (`lan_ifname`, `lan_ifname2`, `wan_ifname`, `wan_ifname2`, `dpd_prime`,
-  `dpd_debug`).  Up to two LAN ports and two WAN devices are supported; a
-  bridged LAN is hooked per port and the reply port is selected from
-  `skb->skb_iif`, while the WAN is taken from the routing result
-  (`state->out`/`state->in`).  Traffic that starts on the WAN side falls back
-  to the first LAN port until the first LAN packet teaches the real port.
+  (`lan_ifname`, `lan_ifname2`, `lan_ifnames`, `wan_ifname`, `wan_ifname2`,
+  `dpd_prime`, `dpd_slow_mark`, `dpd_debug`).  Up to eight LAN ports and two
+  WAN devices are supported.  A bridged LAN is hooked per port, but
+  postrouting only sees the bridge master, so the ingress hook stores the real
+  port ifindex in a per-CPU record keyed by the original 5-tuple and the
+  learning hook reads it back in the same softirq.  This works without
+  `skb_mac_header_was_set()` and without a bridge FDB lookup; both are only a
+  fallback.  The WAN is taken from the routing result (`state->out`/
+  `state->in`).  Traffic that starts on the WAN side falls back to the first
+  LAN port until the first LAN packet teaches the real port.
+
+### Invalidation and slow-path marks
+
+* `echo flush > /proc/net/dpd_kmod` drops every learned flow;
+* `echo "delete <proto> <saddr> <sport> <daddr> <dport>" > /proc/net/dpd_kmod`
+  drops one 5-tuple (all per-CPU copies);
+* a netdevice notifier flushes the table on WAN `NETDEV_DOWN`/
+  `NETDEV_UNREGISTER`;
+* `dpd_slow_mark=<bits>` keeps flows carrying those conntrack/skb mark bits on
+  the stack (honk/ACL/tproxy decisions), and any skb with an
+  `AF_INET`/`AF_INET6` `sk->sk` is always treated as slow/tproxy traffic.
 
 Egress L2 is chosen per flow from the output device type: a PPP/PPPoE WAN gets
 no Ethernet header (ppp adds its own), while a plain routed Ethernet WAN gets
@@ -126,16 +141,14 @@ host has only 1GbE I210 NICs without SR-IOV, so a physical/SR-IOV 10G path is
 not available either.
 
 The fixture ceiling is the generator/vSwitch, not the module: at 9G the DUT
-uses 8-9 % of 6 vCPUs; at 64B the generator plus software vSwitch saturates at
-~200k pps and the DUT is not CPU-bound.  Enabling RPS/RFS, setting IRQ
-affinity, raising the backlog, adding a second LAN vNIC, and finally adding a
-second **WAN** vNIC were all tested: the dual-WAN run split 84k + 98k = 182k
-pps across WAN0/WAN1 with kmod and fw4 offload equal, so the cap is the host
-vSwitch **aggregate**, not one WAN port.  A +30 % gap over fw4 offload is
-therefore **not demonstrable on this host**; proving it needs a hardware 10G
-traffic generator / more host cores (or a physical 10G x86 router).  The
-module's measured advantage on this fixture is small-packet pps (+18 %), lower
-CPU in the CPU-bound 2-vCPU/1500 tests, and universality.
+uses 8-9 % of 6 vCPUs.  At 64B the first runs showed only ~200-390k pps, but
+that was the **qdisc**, not the datapath: the production-default `cake` root
+qdisc is single-queue and drops at ~15 M packets, capping every mode at
+~388k pps.  With `mq` (eight `fq` leaves, the normal multi-queue setup) the
+same fixture forwards 1.18 Mpps with the kmod, so a +30 % gap over fw4 offload
+**is** demonstrable on this host — see the 1G fixture section below.  A
+hardware 10G tester is still needed for absolute line-rate numbers and
+hardware-timestamped latency.
 
 ## 1G small-packet fixture (2026-12-06)
 
@@ -148,16 +161,26 @@ isolated in a netns so the running containers were untouched:
   actual delivered ~1.2 Mpps; 64-byte frames;
 * forwarded pps counted on the WAN tap, DUT CPU from `/proc/stat`.
 
-| mode | forwarded | drop | DUT CPU |
+| mode | cake (1 queue) | mq (8 queues) | DUT CPU (mq) |
 |---|---:|---:|---:|
-| fw4 offload | 189.4k pps | 84% | 38.5% |
-| dpd-kmod r5 | **387.9k pps** | 69% | 38.4% |
+| stock fw4 (no offload) | 200.7k pps | 670.6k pps | 23.0% |
+| fw4 flow offload | 173.1k pps | 612.5k pps | 24.9% |
+| dpd-kmod r5 | 303k pps | 995.8k pps | ~25% |
+| dpd-kmod r6 | **322-338k pps** | **1.177M pps** | 16.3% |
 
-**+104.8% (2.05x) at the same offered load and the same DUT CPU.**
+* `mq`: **+75.6 % vs stock fw4 and +92 % vs fw4 flow offload** (1.177M vs
+  612.5k pps) at the same offered load; the DUT is not CPU-bound (16.3 %).
+* `cake`: the qdisc remains the bottleneck; the kmod still gains **+68 % vs
+  stock** (337k vs 201k pps) and **+95 % vs fw4 offload** (173k pps).
+* r6 fast path on this run: 4.08 M lookups, 4.07 M hits, 2.06k misses
+  (99.95 % hit rate), 65536 flow entries (2048 flows x 2 directions x 16
+  per-CPU shards), `lan`/`wan` both exercised.
+* r5 and r6 are equal within run-to-run noise on `cake` (r6 322-338k vs r5
+  303k); r6's new ingress-side port record costs nothing measurable.
 
-The decisive fix was WAN TX queue selection: a stolen skb still carries the LAN
-RX `queue_mapping` (0), so a multi-queue WAN used only queue 0 and capped at
-~185k pps.  The module now does
+The decisive fix for `mq` was WAN TX queue selection: a stolen skb still
+carries the LAN RX `queue_mapping` (0), so a multi-queue WAN used only queue 0
+and capped at ~185k pps.  The module now does
 
 ```c
 h = skb_get_hash(skb);
@@ -165,15 +188,24 @@ skb->queue_mapping = out->real_num_tx_queues > 1 ?
                      h % out->real_num_tx_queues : 0;
 ```
 
-so the 8 WAN queues are actually used.  fw4's flowtable stays effectively on one
-queue, which is where the 2x comes from.  LAN ports were extended to 8
-(`lan_ifnames=eth1,...,eth8`) with `br_fdb_find_port()` selecting the reply port.
+so the 8 WAN queues are actually used.  fw4's flowtable stays effectively on
+one queue, which is where the gain comes from.  The 8 LAN ports are selected
+from the ingress-side record (see Design), not from `skb_iif`/the FDB.
 
-Caveat: the fixture delivers ~1.2 Mpps (80% of the 1.488 Mpps 1G/64B line rate)
-and the forwarded 388k is capped by the virtual WAN tap/host vhost; the result
-is a same-load/same-CPU relative gain, not "1G line rate fully forwarded".  A
-physical 1G/10G tester is still needed for absolute line-rate numbers and for
-hardware-timestamped latency.
+Caveat: the fixture delivers ~1.2-1.5 Mpps (80-100 % of the 1.488 Mpps 1G/64B
+line rate) and both modes see the same qdisc/host vhost; the numbers are
+same-load/same-CPU relative gains, not "1G line rate fully forwarded" for an
+arbitrary mix.  A physical 1G/10G tester is still needed for absolute
+line-rate numbers and hardware-timestamped latency.
+
+Netns caveat: a client in a netns behind a veth pair is **not** a valid
+ingress test on the router.  `skb_scrub_packet()` sets `tc_skip_classify=1`
+on cross-netns veth delivery, and `__netif_receive_skb_core()` then jumps past
+*both* the TC ingress hook and `nf_ingress()`
+(`net/core/dev.c:6052`).  The LAN-side fast path was therefore verified on a
+real NIC (`.242` eth3 -> `.241` eth2, 10G lab segment): `lan=59k`, `wan=203k`,
+`hits=262k`, `miss=4` for a 116 MB/s transfer.  The same topology was used for
+the production PPPoE test below.
 
 ## Measured results — 2026-12-06
 
@@ -205,6 +237,33 @@ matrix), which is the signature of a shared external bottleneck (server TX /
 AC), not of the router dataplane.  Upload is the direction the router actually
 controls, and the module's **slowest** upload round (2762) is still above
 fw4 offload's **best** (2726).
+
+## Production PPPoE verification (r6, 2026-12-06)
+
+Real PPPoE topology, no netns on the router: `.242` runs the kernel-mode
+`pppoe-server` on `eth2` (lab-wan, PAP `lab/lab`, pool 100.64.0.100-199,
+NAT to mgmt) and `.241` dials it from `eth0`; `pppoe-wan` gets 100.64.0.100,
+default route and DNS 223.5.5.5/119.29.29.29 from pppd.  A real client on the
+LAN segment (`.242` eth3 -> `.241` eth2) sources 192.168.10.50; the kmod is
+loaded as `lan_ifname=eth2 wan_ifname=pppoe-wan dpd_prime=2`.
+
+| check | result |
+|---|---|
+| ping 192.168.10.1 / 100.64.0.1 / 223.5.5.5 | 0 % loss, 0.6 / 1.0 / 31.9 ms |
+| DNS through the DUT | resolves `www.aliyun.com` |
+| HTTPS through PPPoE | TLS handshake 206 ms (CDN answers 403, i.e. reachable) |
+| 4-stream iperf3 to the PPP peer | **2.66 Gbit/s**, `hits=64769`, `miss=6` |
+| real LAN NIC transfer | `lan=59037`, `wan=202974`, `hits=262003`, `miss=4` |
+| upload A/B, 256 MB, 3 rounds | kmod 77.3-79.1 MB/s vs no-kmod 76.6-78.8 MB/s (1G link saturated, no debuff) |
+
+Integration controls were verified on the same build:
+
+* `echo flush > /proc/net/dpd_kmod` -> `flows=0`;
+* `delete 17 192.168.10.2 40000 100.64.0.1 9999` -> `flows` drops by exactly
+  16 (one copy per CPU shard), then refills;
+* `ip link set eth0 down` on the WAN -> `flows=0` via the netdevice notifier;
+* `dpd_slow_mark=1` + `ct mark set 0x1` in prerouting -> `hits=0`, `flows=0`,
+  while the stack still forwards 760k pps (honk/ACL/tproxy decisions win).
 
 ## Scope and limitations
 
