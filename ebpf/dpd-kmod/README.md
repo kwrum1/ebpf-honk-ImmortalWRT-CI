@@ -298,6 +298,21 @@ Integration controls were verified on the same build:
 | honk | **blocked in this lab**: `honk-core` refuses to start ("无法报告解析后的 nfqueue_enable"), i.e. the lab image's honk-core is older than the init script expects.  Structurally, honk must attach its TCX to the **LAN ports** (where nf_ingress runs after TC ingress); a TCX on br-lan runs *after* the port hook and cannot stop an already-accelerated flow.  The `dpd_slow_mark` gate is verified separately (ct mark 0x1 -> hits=0/flows=0 while the stack still forwards) |
 | multi-WAN (wan2) | **not validated end-to-end**: the lab's second segment (`eth1`, "WAN-iso") carries locally-generated traffic but drops forwarded traffic (eth1 TX delta 0 even with fw4 flushed), so no positive wan2 flow could be produced.  r6 does not change the WAN selection path; r5's dual-WAN result (84k + 98k pps) still stands |
 
+## Multi-WAN, honk and platform notes
+
+* **Multi-WAN**: `option wan_ifname2 'eth2'` in `/etc/config/dpd_kmod`; the
+  uplink is chosen by normal policy routing (`ip rule`/table).  Validated on
+  the released X86 image: 20 MB through `eth2` at 1.57 GB/s, `hits=725`,
+  `wan=430`; the empty `dpd-mwan` meta was therefore removed.
+* **honk management safety**: the image runs `control.sh local-direct` before
+  the core starts, writing `dip(<LAN/WAN addresses>) && !dport(53) ->
+  direct(must)`.  Without it honk proxies SSH/LuCI to the router and resets
+  the session (the "LAN self-protection coverage" warning).  With it, SSH and
+  LuCI stay reachable while honk runs.
+* **ROCKCHIP**: the firmware and manifest are built and verified
+  (`dpd-fw-wrt-ROCKCHIP-26.12.07-02.40.58`), but no target board is available
+  in the lab, so the hardware boot/runtime matrix was run on X86 only.
+
 ## Scope and limitations
 
 Accelerated: IPv4 TCP/UDP, established flows, SNAT/DNAT from conntrack, one LAN

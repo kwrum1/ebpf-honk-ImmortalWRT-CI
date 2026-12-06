@@ -105,6 +105,15 @@ X86|ROCKCHIP)
 		echo "!! honk: control.sh nfqueue default anchor moved" >&2
 		exit 1
 	}
+	# Populate honk's local-direct block with the router's own addresses before
+	# the core starts.  Without it, SSH/LuCI to the LAN IP is proxied and the
+	# management session is reset ("LAN self-protection coverage" warning).
+	sed -i 's#^\(\t*"\$HONK_CONTROL" preflight || return 1\)$#\1\n\t"\$HONK_CONTROL" local-direct >/dev/null 2>\&1 || :#' \
+		./package/honk/files/honk.init
+	grep -q 'local-direct' ./package/honk/files/honk.init || {
+		echo "!! honk: init local-direct anchor moved" >&2
+		exit 1
+	}
 	;;
 esac
 
