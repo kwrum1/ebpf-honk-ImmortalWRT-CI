@@ -39,6 +39,7 @@
 #include <net/arp.h>
 #include <net/neighbour.h>
 #include <net/route.h>
+#include <linux/if_bridge.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 
@@ -95,14 +96,64 @@ static struct proc_dir_entry *dpd_proc;
 static struct timer_list dpd_timer;
 
 static char *lan_ifname = "veth0";
+static char *lan_ifname2;
 static char *wan_ifname = "pppoe-wan";
+static char *wan_ifname2;
 module_param(lan_ifname, charp, 0644);
+module_param(lan_ifname2, charp, 0644);
 module_param(wan_ifname, charp, 0644);
+module_param(wan_ifname2, charp, 0644);
 static bool dpd_debug;
 module_param(dpd_debug, bool, 0644);
 
-static struct net_device *dpd_lan;
-static struct net_device *dpd_wan;
+static struct net_device *dpd_lans[2];
+static struct net_device *dpd_wans[2];
+
+static inline bool dpd_is_lan(const struct net_device *dev)
+{
+	return dev && (dev == dpd_lans[0] || dev == dpd_lans[1]);
+}
+
+static inline bool dpd_is_wan(const struct net_device *dev)
+{
+	return dev && (dev == dpd_wans[0] || dev == dpd_wans[1]);
+}
+
+static struct net_device *dpd_lan_by_ifindex(int ifindex)
+{
+	int i;
+
+	for (i = 0; i < 2; i++)
+		if (dpd_lans[i] && dpd_lans[i]->ifindex == ifindex)
+			return dpd_lans[i];
+	return dpd_lans[0];
+}
+
+/* skb_iif is the bridge master for bridged traffic, not the port.  Use the
+ * client MAC (only known after the original frame is parsed) to find the
+ * real port in the bridge FDB. */
+static struct net_device *dpd_lan_for_skb(struct sk_buff *skb,
+					  const struct nf_hook_state *state,
+					  const u8 *mac)
+{
+	struct net_device *port, *lan;
+	int ifindex = skb->skb_iif;
+
+	lan = dpd_lan_by_ifindex(ifindex);
+	if (lan->ifindex == ifindex)
+		return lan;
+	if (mac && state->in && netif_is_bridge_master(state->in)) {
+		rcu_read_lock();
+		port = br_fdb_find_port(state->in, mac, 0);
+		if (port)
+			ifindex = port->ifindex;
+		rcu_read_unlock();
+		lan = dpd_lan_by_ifindex(ifindex);
+		if (lan->ifindex == ifindex)
+			return lan;
+	}
+	return dpd_lans[0];
+}
 
 static inline u32 dpd_hash(const struct dpd_key *k)
 {
@@ -288,18 +339,27 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 	/* The postrouting state->in/out may name the bridge master (br-lan)
 	 * while the ingress fast path is attached to a bridge port / veth.
 	 * Use the configured devices for the flow keys and egress. */
-	if (state->out == dpd_wan) {
-		oi = dpd_lan; oo = dpd_wan; ri = dpd_wan; ro = dpd_lan;
-	} else if (state->in == dpd_wan) {
-		oi = dpd_wan; oo = dpd_lan; ri = dpd_lan; ro = dpd_wan;
+	/* A bridged LAN has one ingress hook per port; skb_iif is the port the
+	 * packet actually arrived on, so the reply leaves the same port.  On a
+	 * multi-WAN box state->out/state->in choose the WAN that routing used. */
+	if (dpd_is_wan(state->out)) {
+		oi = NULL;			/* resolved from the LAN frame/FDB */
+		oo = state->out;
+		ri = state->out;
+		ro = NULL;
+	} else if (dpd_is_wan(state->in)) {
+		oi = state->in;
+		oo = dpd_lans[0];
+		ri = dpd_lans[0];
+		ro = state->in;
 	} else {
 		return NF_ACCEPT;
 	}
 
 	ct = nf_ct_get(skb, &ctinfo);
 	if (dpd_debug)
-		pr_info_ratelimited("dpd-kmod: learn-entry ct=%px confirmed=%d in=%s out=%s\n",
-				    ct, ct ? nf_ct_is_confirmed(ct) : -1,
+		pr_info_ratelimited("dpd-kmod: learn-entry iif=%d in=%s out=%s\n",
+				    skb->skb_iif,
 				    state->in ? state->in->name : "-",
 				    state->out ? state->out->name : "-");
 	if (!ct || !nf_ct_is_confirmed(ct))
@@ -312,7 +372,7 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 
 	/* LAN-side L2 header: only when the packet came from the LAN.  The
 	 * postrouting skb still carries the original Ethernet frame. */
-	if (state->in != dpd_wan && state->in->type == ARPHRD_ETHER &&
+	if (!dpd_is_wan(state->in) && state->in->type == ARPHRD_ETHER &&
 	    skb_mac_header_was_set(skb)) {
 		eth = eth_hdr(skb);
 		if ((void *)(eth + 1) <= (void *)skb_end_pointer(skb)) {
@@ -320,6 +380,11 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 			memcpy(rmac, eth->h_dest, ETH_ALEN);
 			have_mac = true;
 		}
+	}
+
+	if (!oi) {
+		oi = dpd_lan_for_skb(skb, state, have_mac ? cmac : NULL);
+		ro = oi;
 	}
 
 	os = o->src.u3.ip;
@@ -343,12 +408,12 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 	 * the only one whose rtable is the WAN route, so resolve here and let
 	 * the all-CPU install carry it to the download CPUs.  If ARP is still
 	 * incomplete, skip this packet and retry on the next one. */
-	if (state->out == dpd_wan && dpd_wan->type == ARPHRD_ETHER) {
+	if (dpd_is_wan(oo) && oo->type == ARPHRD_ETHER) {
 		struct rtable *rt = skb_rtable(skb);
 		__be32 nh = rt ? rt_nexthop(rt, od) : od;
 
-		if (dpd_neigh_mac(dpd_wan, nh, wdmac)) {
-			memcpy(wsmac, dpd_wan->dev_addr, ETH_ALEN);
+		if (dpd_neigh_mac(oo, nh, wdmac)) {
+			memcpy(wsmac, oo->dev_addr, ETH_ALEN);
 			have_wan = true;
 		}
 	}
@@ -363,14 +428,25 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 		pr_info_ratelimited("dpd-kmod: learn %pI4:%u -> %pI4:%u proto=%u nat=%u\n",
 				    &os, ntohs(osp), &od, ntohs(odp),
 				    o->dst.protonum, nat_o);
-	if (oo->type != ARPHRD_ETHER || have_wan)
-		dpd_install(&ok, oo, nat_o,
-			    (nat_o & DPD_NAT_SNAT) ? rd : 0,
-			    (nat_o & DPD_NAT_SNAT) ? rdp : 0,
-			    (nat_o & DPD_NAT_DNAT) ? rs : 0,
-			    (nat_o & DPD_NAT_DNAT) ? rsp : 0,
-			    oo->type == ARPHRD_ETHER,
-			    have_wan ? wdmac : NULL, have_wan ? wsmac : NULL);
+	{
+		bool o_l2 = (oo->type == ARPHRD_ETHER);
+		const u8 *odmac = NULL, *osmac = NULL;
+
+		if (o_l2) {
+			if (dpd_is_wan(oo)) {
+				if (have_wan) { odmac = wdmac; osmac = wsmac; }
+			} else if (have_mac) {
+				odmac = cmac; osmac = rmac;
+			}
+		}
+		if (!o_l2 || odmac)
+			dpd_install(&ok, oo, nat_o,
+				    (nat_o & DPD_NAT_SNAT) ? rd : 0,
+				    (nat_o & DPD_NAT_SNAT) ? rdp : 0,
+				    (nat_o & DPD_NAT_DNAT) ? rs : 0,
+				    (nat_o & DPD_NAT_DNAT) ? rsp : 0,
+				    o_l2, odmac, osmac);
+	}
 
 	/* reply direction: the first packet's egress/ingress */
 	memset(&rk, 0, sizeof(rk));
@@ -384,15 +460,25 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 		nat_r |= DPD_NAT_SNAT;
 	if (rd != os || rdp != osp)
 		nat_r |= DPD_NAT_DNAT;
-	if (ro->type != ARPHRD_ETHER || have_mac)
-		dpd_install(&rk, ro, nat_r,
-			    (nat_r & DPD_NAT_SNAT) ? od : 0,
-			    (nat_r & DPD_NAT_SNAT) ? odp : 0,
-			    (nat_r & DPD_NAT_DNAT) ? os : 0,
-			    (nat_r & DPD_NAT_DNAT) ? osp : 0,
-			    ro->type == ARPHRD_ETHER,
-			    have_mac ? cmac : NULL,
-			    have_mac ? rmac : NULL);
+	{
+		bool r_l2 = (ro->type == ARPHRD_ETHER);
+		const u8 *rdmac = NULL, *rsmac = NULL;
+
+		if (r_l2) {
+			if (dpd_is_wan(ro)) {
+				if (have_wan) { rdmac = wdmac; rsmac = wsmac; }
+			} else if (have_mac) {
+				rdmac = cmac; rsmac = rmac;
+			}
+		}
+		if (!r_l2 || rdmac)
+			dpd_install(&rk, ro, nat_r,
+				    (nat_r & DPD_NAT_SNAT) ? od : 0,
+				    (nat_r & DPD_NAT_SNAT) ? odp : 0,
+				    (nat_r & DPD_NAT_DNAT) ? os : 0,
+				    (nat_r & DPD_NAT_DNAT) ? osp : 0,
+				    r_l2, rdmac, rsmac);
+	}
 
 	return NF_ACCEPT;
 }
@@ -456,7 +542,7 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 	u32 l3off, l4off, need;
 	__be16 sport, dport;
 
-	if (!skb || !in || (in != dpd_lan && in != dpd_wan)) {
+	if (!skb || !in || (!dpd_is_lan(in) && !dpd_is_wan(in))) {
 		DPD_RET(dpd_stats_pcpu, r_dev);
 		return NF_ACCEPT;
 	}
@@ -525,7 +611,7 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 	if (dpd_stats_pcpu) {
 		struct dpd_stats *st = this_cpu_ptr(dpd_stats_pcpu);
 		st->lookups++;
-		if (in == dpd_lan)
+		if (dpd_is_lan(in))
 			st->lan++;
 		else
 			st->wan++;
@@ -614,19 +700,8 @@ static struct nf_hook_ops dpd_learn_ops = {
 	.priority	= NF_IP_PRI_LAST,
 };
 
-static struct nf_hook_ops dpd_lan_ops = {
-	.hook		= dpd_ingress,
-	.pf		= NFPROTO_NETDEV,
-	.hooknum	= NF_NETDEV_INGRESS,
-	.priority	= NF_IP_PRI_FIRST,
-};
-
-static struct nf_hook_ops dpd_wan_ops = {
-	.hook		= dpd_ingress,
-	.pf		= NFPROTO_NETDEV,
-	.hooknum	= NF_NETDEV_INGRESS,
-	.priority	= NF_IP_PRI_FIRST,
-};
+static struct nf_hook_ops dpd_ing_ops[4];
+static int dpd_n_ing_ops;
 
 
 static int dpd_stats_show(struct seq_file *m, void *v)
@@ -697,7 +772,8 @@ static void dpd_flush(void)
 
 static int __init dpd_init(void)
 {
-	int ret, cpu;
+	struct net_device *devs[4];
+	int ret, cpu, i, n;
 	u32 b;
 
 	dpd_tbl = alloc_percpu(struct dpd_shard);
@@ -728,42 +804,66 @@ static int __init dpd_init(void)
 		goto err_timer;
 	}
 
-	dpd_lan = dev_get_by_name(&init_net, lan_ifname);
-	dpd_wan = dev_get_by_name(&init_net, wan_ifname);
-	if (!dpd_lan || !dpd_wan) {
-		pr_err("dpd-kmod: missing %s/%s\n", lan_ifname, wan_ifname);
+	dpd_lans[0] = dev_get_by_name(&init_net, lan_ifname);
+	dpd_wans[0] = dev_get_by_name(&init_net, wan_ifname);
+	if (lan_ifname2 && *lan_ifname2)
+		dpd_lans[1] = dev_get_by_name(&init_net, lan_ifname2);
+	if (wan_ifname2 && *wan_ifname2)
+		dpd_wans[1] = dev_get_by_name(&init_net, wan_ifname2);
+	if (!dpd_lans[0] || !dpd_wans[0]) {
+		pr_err("dpd-kmod: missing lan %s / wan %s\n", lan_ifname, wan_ifname);
 		ret = -ENODEV;
 		goto err_learn;
 	}
-	dpd_lan_ops.dev = dpd_lan;
-	dpd_wan_ops.dev = dpd_wan;
-	ret = nf_register_net_hook(&init_net, &dpd_lan_ops);
-	if (ret) {
-		pr_err("dpd-kmod: LAN ingress hook failed: %d\n", ret);
-		goto err_learn;
+
+	n = 0;
+	for (i = 0; i < 2; i++) {
+		if (dpd_lans[i])
+			devs[n++] = dpd_lans[i];
+		if (dpd_wans[i])
+			devs[n++] = dpd_wans[i];
 	}
-	ret = nf_register_net_hook(&init_net, &dpd_wan_ops);
-	if (ret) {
-		pr_err("dpd-kmod: WAN ingress hook failed: %d\n", ret);
-		goto err_lan;
+	for (i = 0; i < n; i++) {
+		struct nf_hook_ops *ops = &dpd_ing_ops[dpd_n_ing_ops];
+
+		ops->hook = dpd_ingress;
+		ops->pf = NFPROTO_NETDEV;
+		ops->hooknum = NF_NETDEV_INGRESS;
+		ops->priority = NF_IP_PRI_FIRST;
+		ops->dev = devs[i];
+		ret = nf_register_net_hook(&init_net, ops);
+		if (ret) {
+			pr_err("dpd-kmod: ingress hook %s failed: %d\n",
+			       devs[i]->name, ret);
+			goto err_ing;
+		}
+		dpd_n_ing_ops++;
 	}
 
 	if (dpd_prime < 0)
 		dpd_prime = 0;
 	else if (dpd_prime > 64)
 		dpd_prime = 64;
-	pr_info("dpd-kmod: loaded (%s <-> %s, prime=%d)\n",
-		lan_ifname, wan_ifname, dpd_prime);
+	pr_info("dpd-kmod: loaded (lan %s%s%s, wan %s%s%s, prime=%d)\n",
+		lan_ifname, dpd_lans[1] ? "+" : "",
+		dpd_lans[1] ? lan_ifname2 : "",
+		wan_ifname, dpd_wans[1] ? "+" : "",
+		dpd_wans[1] ? wan_ifname2 : "", dpd_prime);
 	return 0;
 
-err_lan:
-	nf_unregister_net_hook(&init_net, &dpd_lan_ops);
+err_ing:
+	while (dpd_n_ing_ops > 0) {
+		dpd_n_ing_ops--;
+		nf_unregister_net_hook(&init_net, &dpd_ing_ops[dpd_n_ing_ops]);
+	}
 err_learn:
 	nf_unregister_net_hook(&init_net, &dpd_learn_ops);
-	if (dpd_lan)
-		dev_put(dpd_lan);
-	if (dpd_wan)
-		dev_put(dpd_wan);
+	for (i = 0; i < 2; i++) {
+		if (dpd_lans[i])
+			dev_put(dpd_lans[i]);
+		if (dpd_wans[i])
+			dev_put(dpd_wans[i]);
+	}
 err_timer:
 	timer_shutdown_sync(&dpd_timer);
 	remove_proc_entry("dpd_kmod", init_net.proc_net);
@@ -774,16 +874,24 @@ err_timer:
 
 static void __exit dpd_exit(void)
 {
-	nf_unregister_net_hook(&init_net, &dpd_lan_ops);
-	nf_unregister_net_hook(&init_net, &dpd_wan_ops);
+	int i;
+
+	while (dpd_n_ing_ops > 0) {
+		dpd_n_ing_ops--;
+		nf_unregister_net_hook(&init_net, &dpd_ing_ops[dpd_n_ing_ops]);
+	}
 	nf_unregister_net_hook(&init_net, &dpd_learn_ops);
 	timer_shutdown_sync(&dpd_timer);
 	remove_proc_entry("dpd_kmod", init_net.proc_net);
 	synchronize_rcu();
 	dpd_flush();
 	rcu_barrier();
-	dev_put(dpd_lan);
-	dev_put(dpd_wan);
+	for (i = 0; i < 2; i++) {
+		if (dpd_lans[i])
+			dev_put(dpd_lans[i]);
+		if (dpd_wans[i])
+			dev_put(dpd_wans[i]);
+	}
 	free_percpu(dpd_stats_pcpu);
 	free_percpu(dpd_tbl);
 	pr_info("dpd-kmod: unloaded\n");

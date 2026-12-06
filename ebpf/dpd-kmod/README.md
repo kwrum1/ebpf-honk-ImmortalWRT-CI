@@ -33,7 +33,12 @@ Flow table:
 * 256 buckets per shard, `jhash` of `{ifindex, 5-tuple}`, `spin_lock_bh`;
 * `kfree_rcu()` + 30 s TTL / 5 s timer; `atomic_t` refcount for in-flight skbs;
 * primes, TTL and device names are module parameters
-  (`lan_ifname`, `wan_ifname`, `dpd_prime`, `dpd_debug`).
+  (`lan_ifname`, `lan_ifname2`, `wan_ifname`, `wan_ifname2`, `dpd_prime`,
+  `dpd_debug`).  Up to two LAN ports and two WAN devices are supported; a
+  bridged LAN is hooked per port and the reply port is selected from
+  `skb->skb_iif`, while the WAN is taken from the routing result
+  (`state->out`/`state->in`).  Traffic that starts on the WAN side falls back
+  to the first LAN port until the first LAN packet teaches the real port.
 
 Egress L2 is chosen per flow from the output device type: a PPP/PPPoE WAN gets
 no Ethernet header (ppp adds its own), while a plain routed Ethernet WAN gets
@@ -109,11 +114,18 @@ NICs, but VM-to-VM traffic stays inside the vSwitch.
 | CPU at 9G, down/up | 8.2/9.1 % | 9.2/9.6 % | 8.9/8.2 % |
 
 Single best kmod run: **9546 Mbit/s up / 9106 Mbit/s down** at MTU 9000,
-99.99 % fast-path hit rate, Ethernet WAN (`eth0`) + bridged LAN port (`eth1`).
+99.99 % fast-path hit rate.  The multi-port build was also verified end to end:
+LAN0→WAN0 **3337 Mbit/s** up, LAN1→WAN1 **3359/3471 Mbit/s** up/down, with
+99.99 % hits; the reply leaves the correct LAN port because the bridge FDB is
+used when `skb_iif` is the bridge master.
 
 The fixture ceiling is the generator/vSwitch, not the module: at 9G the DUT
 uses 8-9 % of 6 vCPUs; at 64B the generator plus software vSwitch saturates at
-~180k pps and the DUT is not CPU-bound.  A +30 % gap over fw4 offload is
+~200k pps and the DUT is not CPU-bound.  Enabling RPS/RFS, setting IRQ
+affinity, raising the backlog, adding a second LAN vNIC, and finally adding a
+second **WAN** vNIC were all tested: the dual-WAN run split 84k + 98k = 182k
+pps across WAN0/WAN1 with kmod and fw4 offload equal, so the cap is the host
+vSwitch **aggregate**, not one WAN port.  A +30 % gap over fw4 offload is
 therefore **not demonstrable on this host**; proving it needs a hardware 10G
 traffic generator / more host cores (or a physical 10G x86 router).  The
 module's measured advantage on this fixture is small-packet pps (+18 %), lower
@@ -165,7 +177,8 @@ handles it — no corruption, only lost speed):
 
 The LAN device must be the device that actually receives the client frames — a
 bridge **port** such as `veth0`/`eth1`, not `br-lan` (bridge-master ingress
-hooks never see bridged frames).
+hooks never see bridged frames).  Two ports can be registered
+(`lan_ifname2`); for a larger bridge the list can be extended the same way.
 
 ## Why this is universal
 
