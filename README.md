@@ -117,6 +117,21 @@ QEMU DUT 16 vCPU + 8 LAN tap + WAN 8 队列，64B，offered ~1.2–1.5M pps。
 | cake（1 队列） | 200.7k pps | 173.1k pps | **337k pps（+68% / +95%）** |
 | mq（8 个 fq 叶子） | 670.6k pps | 612.5k pps | **1.177M pps（+75.6% / +92%）** |
 
+### 性能提升总览（最终发布，2026-12-07）
+
+| 场景 | 基线 | dpd-kmod | 提升 |
+|---|---:|---:|---:|
+| 1G/64B，cake（生产默认 qdisc） | fw4 offload 173.1k pps | 337k pps | **+95%** |
+| 1G/64B，mq（8 个 fq 叶子） | fw4 offload 612.5k pps | 1.177M pps | **+92%** |
+| 1G/64B，mq vs stock fw4 | stock 670.6k pps | 1.177M pps | **+75.6%** |
+| 10G/9000 MTU 单流 | fw4 9258 Mbit/s | 9365 Mbit/s | +1.2% |
+| PPPoE（最终镜像，20MB） | — | 355 MB/s，hits=2497 | — |
+| 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
+
+- 快路径命中率 99.95%（4.07M hits / 2.06k miss）；mq 下 DUT 仅 16.3% CPU；
+- r7 起流表按 RAM 自适应并带硬上限/最老淘汰/学习限速：2GB/16CPU -> 21110 条/shard；SYN/UDP 洪水下 Slab 有界、不 OOM；
+- 测量为软件夹具（QEMU/virtio，10.1.18.131 独立 netns），绝对线速仍需硬件打流仪；表中均为同负载/同 CPU 的相对值。
+
 mq 下 DUT 仅 16.3% CPU，命中 4.07M / miss 2.06k（99.95%）。关键修复是
 WAN TX 队列映射（`skb_get_hash` + `queue_mapping`），否则 8 队列只用一个、
 出口卡在 185k。**+30% 目标在该夹具上已达成**；物理线速的绝对数字仍需
@@ -124,7 +139,7 @@ WAN TX 队列映射（`skb_get_hash` + `queue_mapping`），否则 8 队列只�
 kernel pktgen 在 in-tree `CONFIG_NET_PKTGEN=m` 下 modprobe 会让打流机重启，
 已放弃，改用 AF_PACKET 发生器。
 
-r6（`kmod-dpd-kmod 6.18.60.0.1.0-r6`）在 r5 基础上加了：按 5 元组记录真实
+r7（`kmod-dpd-kmod 6.18.60.0.1.0-r7`，最终发布）在 r6 基础上加了流表内存上限/自适应、最老条目淘汰与学习限速；最终 X86 发布镜像 `dpd-fw-wrt-X86-26.12.07-03.52.34` / ROCKCHIP `dpd-fw-wrt-ROCKCHIP-26.12.07-03.53.02` 均只含 kmod 数据面，PPPoE/WAN2/防火墙/DNS/honk 已验收。r6 在 r5 基础上加了：按 5 元组记录真实
 LAN ingress ifindex（br-lan 下不再依赖 `skb_iif`/FDB/`mac_header`）、
 `/proc/net/dpd_kmod` 的 `flush`/`delete`、WAN down 的 netdevice notifier、
 `dpd_slow_mark` 慢路径门控。生产 PPPoE（`.242` AC + `.241` 拨号 + 真实
