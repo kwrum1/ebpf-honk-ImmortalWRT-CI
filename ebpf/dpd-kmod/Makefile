@@ -18,7 +18,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=dpd-kmod
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 include $(INCLUDE_DIR)/package.mk
 

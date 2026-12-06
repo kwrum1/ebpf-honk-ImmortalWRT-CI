@@ -25,13 +25,22 @@ the flow is handled entirely by the module.
 
 Flow table:
 
-* one shard per CPU, selected with `this_cpu_ptr()` — learning and the ingress
-  lookup run in the same softirq context, so there is no cross-core cache-line
-  bounce and no remote spinlock on the per-packet path;
+* one shard per CPU, selected with `this_cpu_ptr()`; a learned flow is written
+  into **every** CPU's shard (RSS can deliver the two directions to different
+  CPUs and can migrate a flow at any time), while the per-packet lookup stays
+  local — no cross-core cache-line bounce and no remote spinlock on the fast
+  path;
 * 256 buckets per shard, `jhash` of `{ifindex, 5-tuple}`, `spin_lock_bh`;
 * `kfree_rcu()` + 30 s TTL / 5 s timer; `atomic_t` refcount for in-flight skbs;
 * primes, TTL and device names are module parameters
-  (`lan_ifname`, `wan_ifname`, `dpd_debug`).
+  (`lan_ifname`, `wan_ifname`, `dpd_prime`, `dpd_debug`).
+
+Egress L2 is chosen per flow from the output device type: a PPP/PPPoE WAN gets
+no Ethernet header (ppp adds its own), while a plain routed Ethernet WAN gets
+the cached gateway MAC, resolved from the neighbour table at learn time
+(`neigh_lookup(&arp_tbl, ...)`).  The LAN side always rebuilds the Ethernet
+header from the first packet / neighbour entry.  This makes the same module
+work on a home PPPoE uplink and on a 10G routed Ethernet uplink.
 
 NAT is not re-implemented: the module consumes the conntrack tuples.  SNAT/DNAT
 addresses and ports are applied inline with `csum_replace4/2` and
@@ -80,6 +89,35 @@ total lookups=80792 hits=80754 prime=32 miss=6 gso=36627 lan=44710 wan=36082
 `lan` matches `veth0` RX packet counts one-for-one, i.e. **every** upload packet
 is taken by the fast path.  Hit rate over a full matrix run is ~99.9 % (misses
 are new flows before they are installed).
+
+## 10G lab (2026-12-06, second fixture)
+
+A second fixture was built on the same ESXi host: DUT 6 vCPU / 8 GB, traffic
+generator 6 vCPU / 6 GB, VMXNET3 (10G link in the guest, 6 queues), two
+internal vSwitches, MTU 9000.  The generator VM runs two network namespaces:
+`ns-srv` (100.64.0.1, server side) and `ns-cli` (192.168.10.2, LAN client);
+traffic between them must cross the DUT.  The host has only 1GbE physical
+NICs, but VM-to-VM traffic stays inside the vSwitch.
+
+| test | stock fw4 | fw4 offload | dpd-kmod |
+|---|---:|---:|---:|
+| 9000 MTU, 8 s, P=2, down | 8976 | 8836 | 8802 |
+| 9000 MTU, 8 s, P=2, up | 9424 | 9258 | **9365** |
+| 1500 MTU, 8 s, P=2, down | - | 5169 | 5122 |
+| 1500 MTU, 8 s, P=2, up | - | 5080 | 5116 |
+| 64B UDP, 1 generator process | - | 135k pps | **159k pps (+18%)** |
+| CPU at 9G, down/up | 8.2/9.1 % | 9.2/9.6 % | 8.9/8.2 % |
+
+Single best kmod run: **9546 Mbit/s up / 9106 Mbit/s down** at MTU 9000,
+99.99 % fast-path hit rate, Ethernet WAN (`eth0`) + bridged LAN port (`eth1`).
+
+The fixture ceiling is the generator/vSwitch, not the module: at 9G the DUT
+uses 8-9 % of 6 vCPUs; at 64B the generator plus software vSwitch saturates at
+~180k pps and the DUT is not CPU-bound.  A +30 % gap over fw4 offload is
+therefore **not demonstrable on this host**; proving it needs a hardware 10G
+traffic generator / more host cores (or a physical 10G x86 router).  The
+module's measured advantage on this fixture is small-packet pps (+18 %), lower
+CPU in the CPU-bound 2-vCPU/1500 tests, and universality.
 
 ## Measured results — 2026-12-06
 

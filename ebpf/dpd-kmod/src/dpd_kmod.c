@@ -36,11 +36,17 @@
 #include <linux/netfilter.h>
 #include <linux/netfilter_ipv4.h>
 #include <net/netfilter/nf_conntrack.h>
+#include <net/arp.h>
+#include <net/neighbour.h>
+#include <net/route.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 
 #define DPD_BUCKETS	256
 #define DPD_PRIME	8
+static int dpd_prime = DPD_PRIME;
+module_param(dpd_prime, int, 0644);
+MODULE_PARM_DESC(dpd_prime, "Packets per flow that still traverse the stack (default 8)");
 #define DPD_TTL		(30 * HZ)
 #define DPD_TIMER	(5 * HZ)
 
@@ -61,6 +67,7 @@ struct dpd_flow {
 	u8 dmac[ETH_ALEN];
 	u8 smac[ETH_ALEN];
 	u8 nat;
+	u8 l2_out;
 	__be32 saddr, daddr;
 	__be16 sport, dport;
 	u16 prime;
@@ -139,13 +146,13 @@ static void dpd_put(struct dpd_flow *f)
 	atomic_dec(&f->ref);
 }
 
-static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
-			__be32 saddr, __be16 sport, __be32 daddr, __be16 dport,
-			const u8 *dmac, const u8 *smac)
+static void dpd_install_one(struct dpd_shard *s, const struct dpd_key *k,
+			    struct net_device *out, u8 nat,
+			    __be32 saddr, __be16 sport, __be32 daddr, __be16 dport,
+			    u8 l2_out, const u8 *dmac, const u8 *smac)
 {
 	u32 h = dpd_hash(k);
 	u32 b = h & (DPD_BUCKETS - 1);
-	struct dpd_shard *s = this_cpu_ptr(dpd_tbl);
 	struct dpd_flow *f;
 
 	spin_lock_bh(&s->locks[b]);
@@ -157,6 +164,7 @@ static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
 				f->out = out;
 			}
 			f->nat = nat;
+			f->l2_out = l2_out;
 			f->saddr = saddr;
 			f->sport = sport;
 			f->daddr = daddr;
@@ -179,6 +187,7 @@ static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
 	f->out = out;
 	dev_hold(out);
 	f->nat = nat;
+	f->l2_out = l2_out;
 	f->saddr = saddr;
 	f->sport = sport;
 	f->daddr = daddr;
@@ -187,11 +196,27 @@ static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
 		memcpy(f->dmac, dmac, ETH_ALEN);
 	if (smac)
 		memcpy(f->smac, smac, ETH_ALEN);
-	f->prime = DPD_PRIME;
+	f->prime = dpd_prime;
 	f->last = jiffies;
 	atomic_set(&f->ref, 0);
 	hlist_add_head(&f->node, &s->buckets[b]);
 	spin_unlock_bh(&s->locks[b]);
+}
+
+static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
+			__be32 saddr, __be16 sport, __be32 daddr, __be16 dport,
+			u8 l2_out, const u8 *dmac, const u8 *smac)
+{
+	int cpu;
+
+	/* RSS may deliver the two directions of a flow to different CPUs and
+	 * migrate a flow at any time.  Install every learned flow into every
+	 * CPU's shard so the local lookup always hits; learning is rare, so the
+	 * fan-out is cheap and the per-packet path stays CPU-local. */
+	for_each_possible_cpu(cpu)
+		dpd_install_one(per_cpu_ptr(dpd_tbl, cpu), k, out, nat,
+				saddr, sport, daddr, dport,
+				l2_out, dmac, smac);
 }
 
 static void dpd_timer_fn(struct timer_list *t)
@@ -221,6 +246,24 @@ static void dpd_timer_fn(struct timer_list *t)
 	mod_timer(&dpd_timer, jiffies + DPD_TIMER);
 }
 
+static bool dpd_neigh_mac(struct net_device *dev, __be32 dst, u8 *mac)
+{
+	struct neighbour *n;
+
+	if (dev->type != ARPHRD_ETHER)
+		return false;
+	n = neigh_lookup(&arp_tbl, &dst, dev);
+	if (!n)
+		return false;
+	if (!(n->nud_state & NUD_VALID)) {
+		neigh_release(n);
+		return false;
+	}
+	memcpy(mac, n->ha, ETH_ALEN);
+	neigh_release(n);
+	return true;
+}
+
 /* ---- learning from conntrack after the first packet -------------------- */
 
 static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
@@ -233,7 +276,8 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 	struct net_device *oi, *oo, *ri, *ro;
 	struct ethhdr *eth;
 	u8 cmac[ETH_ALEN] = {}, rmac[ETH_ALEN] = {};
-	bool have_mac = false;
+	u8 wdmac[ETH_ALEN] = {}, wsmac[ETH_ALEN] = {};
+	bool have_mac = false, have_wan = false;
 	u8 nat_o = 0, nat_r = 0;
 	__be32 os, od, rs, rd;
 	__be16 osp, odp, rsp, rdp;
@@ -266,7 +310,10 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 	if (o->dst.protonum != IPPROTO_TCP && o->dst.protonum != IPPROTO_UDP)
 		return NF_ACCEPT;
 
-	if (state->in->type == ARPHRD_ETHER && skb_mac_header_was_set(skb)) {
+	/* LAN-side L2 header: only when the packet came from the LAN.  The
+	 * postrouting skb still carries the original Ethernet frame. */
+	if (state->in != dpd_wan && state->in->type == ARPHRD_ETHER &&
+	    skb_mac_header_was_set(skb)) {
 		eth = eth_hdr(skb);
 		if ((void *)(eth + 1) <= (void *)skb_end_pointer(skb)) {
 			memcpy(cmac, eth->h_source, ETH_ALEN);
@@ -292,6 +339,20 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 	ok.sport = osp;
 	ok.dport = odp;
 	ok.proto = o->dst.protonum;
+	/* Ethernet WAN egress needs the gateway MAC.  The upload packet is
+	 * the only one whose rtable is the WAN route, so resolve here and let
+	 * the all-CPU install carry it to the download CPUs.  If ARP is still
+	 * incomplete, skip this packet and retry on the next one. */
+	if (state->out == dpd_wan && dpd_wan->type == ARPHRD_ETHER) {
+		struct rtable *rt = skb_rtable(skb);
+		__be32 nh = rt ? rt_nexthop(rt, od) : od;
+
+		if (dpd_neigh_mac(dpd_wan, nh, wdmac)) {
+			memcpy(wsmac, dpd_wan->dev_addr, ETH_ALEN);
+			have_wan = true;
+		}
+	}
+
 	if (os != rd || osp != rdp) {
 		nat_o |= DPD_NAT_SNAT;
 	}
@@ -302,12 +363,14 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 		pr_info_ratelimited("dpd-kmod: learn %pI4:%u -> %pI4:%u proto=%u nat=%u\n",
 				    &os, ntohs(osp), &od, ntohs(odp),
 				    o->dst.protonum, nat_o);
-	dpd_install(&ok, oo, nat_o,
-		    (nat_o & DPD_NAT_SNAT) ? rd : 0,
-		    (nat_o & DPD_NAT_SNAT) ? rdp : 0,
-		    (nat_o & DPD_NAT_DNAT) ? rs : 0,
-		    (nat_o & DPD_NAT_DNAT) ? rsp : 0,
-		    NULL, NULL);
+	if (oo->type != ARPHRD_ETHER || have_wan)
+		dpd_install(&ok, oo, nat_o,
+			    (nat_o & DPD_NAT_SNAT) ? rd : 0,
+			    (nat_o & DPD_NAT_SNAT) ? rdp : 0,
+			    (nat_o & DPD_NAT_DNAT) ? rs : 0,
+			    (nat_o & DPD_NAT_DNAT) ? rsp : 0,
+			    oo->type == ARPHRD_ETHER,
+			    have_wan ? wdmac : NULL, have_wan ? wsmac : NULL);
 
 	/* reply direction: the first packet's egress/ingress */
 	memset(&rk, 0, sizeof(rk));
@@ -321,13 +384,15 @@ static unsigned int dpd_learn(void *priv, struct sk_buff *skb,
 		nat_r |= DPD_NAT_SNAT;
 	if (rd != os || rdp != osp)
 		nat_r |= DPD_NAT_DNAT;
-	dpd_install(&rk, ro, nat_r,
-		    (nat_r & DPD_NAT_SNAT) ? od : 0,
-		    (nat_r & DPD_NAT_SNAT) ? odp : 0,
-		    (nat_r & DPD_NAT_DNAT) ? os : 0,
-		    (nat_r & DPD_NAT_DNAT) ? osp : 0,
-		    have_mac ? cmac : NULL,
-		    have_mac ? rmac : NULL);
+	if (ro->type != ARPHRD_ETHER || have_mac)
+		dpd_install(&rk, ro, nat_r,
+			    (nat_r & DPD_NAT_SNAT) ? od : 0,
+			    (nat_r & DPD_NAT_SNAT) ? odp : 0,
+			    (nat_r & DPD_NAT_DNAT) ? os : 0,
+			    (nat_r & DPD_NAT_DNAT) ? osp : 0,
+			    ro->type == ARPHRD_ETHER,
+			    have_mac ? cmac : NULL,
+			    have_mac ? rmac : NULL);
 
 	return NF_ACCEPT;
 }
@@ -512,13 +577,9 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 	dpd_nat4(skb, iph, th, uh, f);
 	ip_decrease_ttl(iph);
 
-	if (in == dpd_lan) {
-		/* LAN ingress is already L3; ppp/pppoe adds its own L2. */
-		skb_reset_network_header(skb);
-		skb->mac_len = 0;
-		skb->protocol = htons(ETH_P_IP);
-	} else {
-		/* WAN L3 -> LAN L2 */
+	if (f->l2_out) {
+		/* Ethernet egress (plain routed WAN or LAN): rebuild the L2
+		 * header cached from the first packet / neighbour table. */
 		if (skb_cow_head(skb, ETH_HLEN)) {
 			dpd_put(f);
 			kfree_skb(skb);
@@ -531,6 +592,11 @@ static unsigned int dpd_ingress(void *priv, struct sk_buff *skb,
 		skb_reset_mac_header(skb);
 		skb_set_network_header(skb, ETH_HLEN);
 		skb->mac_len = ETH_HLEN;
+		skb->protocol = htons(ETH_P_IP);
+	} else {
+		/* PPP/PPPoE egress: ppp adds its own L2, keep the skb at L3. */
+		skb_reset_network_header(skb);
+		skb->mac_len = 0;
 		skb->protocol = htons(ETH_P_IP);
 	}
 
@@ -682,8 +748,12 @@ static int __init dpd_init(void)
 		goto err_lan;
 	}
 
+	if (dpd_prime < 0)
+		dpd_prime = 0;
+	else if (dpd_prime > 64)
+		dpd_prime = 64;
 	pr_info("dpd-kmod: loaded (%s <-> %s, prime=%d)\n",
-		lan_ifname, wan_ifname, DPD_PRIME);
+		lan_ifname, wan_ifname, dpd_prime);
 	return 0;
 
 err_lan:

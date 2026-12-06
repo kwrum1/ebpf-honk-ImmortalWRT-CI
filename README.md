@@ -101,7 +101,15 @@ conntrack/fw4 完成首包策略。
 
 上行是路由器真正控制的方向，模块最慢一轮（2762）仍高于 fw4 最快一轮
 （2726）；4 流上行 kmod 3071–3137 对 fw4 2938–2954（+4.5–6.2%）。下行与
-fw4 逐轮同步，瓶颈在外部发送端/AC。两个关键修复：
+fw4 逐轮同步，瓶颈在外部发送端/AC。
+
+10G 夹具（DUT 6 vCPU + 打流机 6 vCPU，VMXNET3，内部 vSwitch，MTU 9000）：
+TCP 9.0–9.6 Gbit/s，kmod 单次最佳上行 9546 / 下行 9106 Mbit/s，命中率
+99.99%；64B UDP 在 2 vCPU/4 vCPU 配置下 kmod 159k pps 对 fw4 offload 135k
+（+18%）。9G 时 DUT 只用 8–9% CPU，64B 时打流机/vSwitch 在 ~180k pps 封顶，
+**对 fw4 offload 的 +30% 在该主机上无法证明**（需要硬件 10G 打流仪/更多
+主机核）。模块新增以太网 WAN（邻居表取网关 MAC）与 all-CPU 流安装，同一
+份代码同时支持 PPPoE 和普通路由 WAN。两个关键修复：
 `NF_NETDEV_INGRESS` 在 `eth_type_trans()` 之后运行（data 已在 L3，不能按
 以太头解析），以及流表改为 `this_cpu_ptr`（消除跨核 cache/spinlock）。
 模块已加入 `Config/X86.txt`（`CONFIG_PACKAGE_kmod-dpd-kmod=y`），不自动
