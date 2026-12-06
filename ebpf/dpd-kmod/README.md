@@ -30,7 +30,18 @@ Flow table:
   CPUs and can migrate a flow at any time), while the per-packet lookup stays
   local — no cross-core cache-line bounce and no remote spinlock on the fast
   path;
-* 256 buckets per shard, `jhash` of `{ifindex, 5-tuple}`, `spin_lock_bh`;
+* 1024 buckets per shard, `jhash` of `{ifindex, 5-tuple}`, `spin_lock_bh`;
+* **bounded per-CPU shards**: `dpd_shard_max` defaults to auto-sizing from
+  RAM (~1/32 of RAM split over CPUs and the 128 B slab cost, clamped to
+  4096..65536 entries/shard).  When a shard is full the oldest refcount-0
+  entry in the target bucket is evicted (head-inserted list, so the tail is
+  the oldest), which also keeps the hash chain short.  Without this, the
+  table grew as flows x CPUs with no cap and a SYN/UDP spray could OOM a
+  small router;
+* **`dpd_learn_rate`** (default 4096 installs/s per CPU, burst 4096): a
+  new-flow storm falls back to the stack instead of taking every other CPU's
+  bucket lock for every packet.  `evict`/`limited` are exported in
+  `/proc/net/dpd_kmod`;
 * `kfree_rcu()` + 30 s TTL / 5 s timer; `atomic_t` refcount for in-flight skbs;
 * primes, TTL and device names are module parameters
   (`lan_ifname`, `lan_ifname2`, `lan_ifnames`, `wan_ifname`, `wan_ifname2`,
@@ -178,6 +189,17 @@ isolated in a netns so the running containers were untouched:
 * r5 and r6 are equal within run-to-run noise on `cake` (r6 322-338k vs r5
   303k); r6's new ingress-side port record costs nothing measurable.
 
+Flow-table bounds under attack (same fixture, 8 taps x 30000 ports, 6 s,
+offered ~3.1-3.4 Mpps of *new* flows): with `dpd_shard_max=4096` the table
+stopped at 65,584 entries (4096 x 16 CPUs + the per-bucket overshoot), the
+module evicted 2.35 M flows and rate-limited 319 k installs; Slab grew by
+36 MB and the DUT stayed at ~50 % CPU without OOM.  With auto sizing
+(`shard_max=21110` on the 2 GB/16-CPU DUT) it stopped at 337,793 entries,
+Slab 147 MB, MemFree -92 MB, 2.79 M evictions, still alive and recovering to
+1.03-1.18 Mpps afterwards.  A normal 2048-flow run shows `evict=0
+limited=0` and 4.05 M hits / 2.06 k misses, i.e. the caps do not touch the
+steady state.
+
 The decisive fix for `mq` was WAN TX queue selection: a stolen skb still
 carries the LAN RX `queue_mapping` (0), so a multi-queue WAN used only queue 0
 and capped at ~185k pps.  The module now does
@@ -264,6 +286,17 @@ Integration controls were verified on the same build:
 * `ip link set eth0 down` on the WAN -> `flows=0` via the netdevice notifier;
 * `dpd_slow_mark=1` + `ct mark set 0x1` in prerouting -> `hits=0`, `flows=0`,
   while the stack still forwards 760k pps (honk/ACL/tproxy decisions win).
+
+## Functional acceptance on r6 (2026-12-07)
+
+| area | result |
+|---|---|
+| PPPoE dial / DNS / HTTPS / NAT | pass: `.242` AC + `.241` pppoe-wan 100.64.0.100; DNS resolves, TLS 206 ms, ping 31.9 ms, 2.66 Gbit/s, `hits=64,769/miss=6` |
+| fw4 firewall (new flow) | pass: `ip saddr 192.168.10.50 tcp dport 8000 drop` -> curl times out and `flows=0` (the kmod never learns a rejected flow); removing the rule -> 200 and hits increase |
+| fw4 NAT / routing | pass: same client traverses br-lan -> pppoe-wan -> AC NAT; reply leaves the same WAN |
+| flow-table cap / auto sizing | pass: see the flood table above; no OOM, bounded Slab, recovery to line-rate |
+| honk | **blocked in this lab**: `honk-core` refuses to start ("无法报告解析后的 nfqueue_enable"), i.e. the lab image's honk-core is older than the init script expects.  Structurally, honk must attach its TCX to the **LAN ports** (where nf_ingress runs after TC ingress); a TCX on br-lan runs *after* the port hook and cannot stop an already-accelerated flow.  The `dpd_slow_mark` gate is verified separately (ct mark 0x1 -> hits=0/flows=0 while the stack still forwards) |
+| multi-WAN (wan2) | **not validated end-to-end**: the lab's second segment (`eth1`, "WAN-iso") carries locally-generated traffic but drops forwarded traffic (eth1 TX delta 0 even with fw4 flushed), so no positive wan2 flow could be produced.  r6 does not change the WAN selection path; r5's dual-WAN result (84k + 98k pps) still stands |
 
 ## Scope and limitations
 

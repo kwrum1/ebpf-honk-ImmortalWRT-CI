@@ -45,8 +45,9 @@
 #include <net/sock.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/mm.h>
 
-#define DPD_BUCKETS	256
+#define DPD_BUCKETS	1024
 #define DPD_PRIME	8
 static int dpd_prime = DPD_PRIME;
 module_param(dpd_prime, int, 0644);
@@ -54,6 +55,17 @@ MODULE_PARM_DESC(dpd_prime, "Packets per flow that still traverse the stack (def
 static uint dpd_slow_mark = 0;
 module_param(dpd_slow_mark, uint, 0644);
 MODULE_PARM_DESC(dpd_slow_mark, "skb/ct mark bits that force the slow path (0 disables)");
+/* Hard ceilings.  Each flow is installed into every CPU's shard, so an
+ * uncapped table grows as flows x CPUs; a SYN/UDP spray could exhaust a
+ * small router in seconds.  The bucket tail (oldest entry) is evicted once
+ * a shard is full, which also keeps the hash chains short. */
+static uint dpd_shard_max;	/* 0 = size from RAM at load time */
+module_param(dpd_shard_max, uint, 0644);
+MODULE_PARM_DESC(dpd_shard_max, "max flow entries per CPU shard (0 = auto from RAM)");
+static uint dpd_learn_rate = 4096;
+module_param(dpd_learn_rate, uint, 0644);
+MODULE_PARM_DESC(dpd_learn_rate, "new flows installed per second per CPU (0 = unlimited)");
+#define DPD_RATE_BURST	4096
 #define DPD_TTL		(30 * HZ)
 #define DPD_TIMER	(5 * HZ)
 
@@ -91,12 +103,21 @@ struct dpd_ing {
 struct dpd_shard {
 	struct hlist_head buckets[DPD_BUCKETS];
 	spinlock_t locks[DPD_BUCKETS];
+	atomic_t nflows;	/* protected by the bucket locks; read lockless */
+};
+
+/* One token bucket per CPU: a new-flow storm must not turn every packet
+ * into a fan-out install that takes every other CPU's bucket lock. */
+struct dpd_rate {
+	unsigned long last;
+	u32 tokens;
 };
 
 struct dpd_stats {
 	u64 lookups, hits, prime, fast, miss, gso;
 	u64 lan, wan, big, small;
 	u64 r_dev, r_proto, r_pull, r_ver, r_frag, r_l4, r_l4pull, r_th, r_slow;
+	u64 evict, limited;
 };
 
 #define DPD_RET(st, why) do { if (dpd_stats_pcpu) this_cpu_ptr(dpd_stats_pcpu)->why++; } while (0)
@@ -104,6 +125,7 @@ struct dpd_stats {
 static struct dpd_shard __percpu *dpd_tbl;
 static struct dpd_stats __percpu *dpd_stats_pcpu;
 static struct dpd_ing __percpu *dpd_ing_tbl;
+static struct dpd_rate __percpu *dpd_rate_pcpu;
 static struct proc_dir_entry *dpd_proc;
 static struct timer_list dpd_timer;
 
@@ -249,6 +271,58 @@ static void dpd_put(struct dpd_flow *f)
 	atomic_dec(&f->ref);
 }
 
+static bool dpd_learn_allowed(void)
+{
+	struct dpd_rate *r;
+	unsigned long now;
+	u64 add;
+	u32 cap;
+
+	if (!dpd_learn_rate || !dpd_rate_pcpu)
+		return true;
+	r = this_cpu_ptr(dpd_rate_pcpu);
+	now = jiffies;
+	cap = min_t(u32, dpd_learn_rate, DPD_RATE_BURST);
+	if (!r->last) {
+		r->last = now;
+		r->tokens = cap;
+	}
+	add = (u64)(now - r->last) * dpd_learn_rate / HZ;
+	if (add) {
+		r->tokens = min_t(u32, cap, r->tokens + (u32)add);
+		r->last = now;
+	}
+	if (!r->tokens) {
+		DPD_RET(dpd_stats_pcpu, limited);
+		return false;
+	}
+	r->tokens--;
+	return true;
+}
+
+/* Caller holds the bucket lock.  Entries are head-inserted, so the last
+ * refcount-0 entry walked is the oldest one in this chain. */
+static bool dpd_evict_locked(struct dpd_shard *s, u32 b)
+{
+	struct hlist_node *n, *victim = NULL;
+	struct dpd_flow *f;
+
+	hlist_for_each(n, &s->buckets[b]) {
+		f = hlist_entry(n, struct dpd_flow, node);
+		if (atomic_read(&f->ref) == 0)
+			victim = n;
+	}
+	if (!victim)
+		return false;
+	f = hlist_entry(victim, struct dpd_flow, node);
+	hlist_del(victim);
+	dev_put(f->out);
+	kfree_rcu(f, rcu);
+	atomic_dec(&s->nflows);
+	DPD_RET(dpd_stats_pcpu, evict);
+	return true;
+}
+
 static void dpd_install_one(struct dpd_shard *s, const struct dpd_key *k,
 			    struct net_device *out, u8 nat,
 			    __be32 saddr, __be16 sport, __be32 daddr, __be16 dport,
@@ -286,6 +360,12 @@ static void dpd_install_one(struct dpd_shard *s, const struct dpd_key *k,
 		spin_unlock_bh(&s->locks[b]);
 		return;
 	}
+	if (dpd_shard_max && atomic_read(&s->nflows) >= (int)dpd_shard_max &&
+	    !dpd_evict_locked(s, b)) {
+		kfree(f);
+		spin_unlock_bh(&s->locks[b]);
+		return;
+	}
 	f->key = *k;
 	f->out = out;
 	dev_hold(out);
@@ -303,6 +383,7 @@ static void dpd_install_one(struct dpd_shard *s, const struct dpd_key *k,
 	f->last = jiffies;
 	atomic_set(&f->ref, 0);
 	hlist_add_head(&f->node, &s->buckets[b]);
+	atomic_inc(&s->nflows);
 	spin_unlock_bh(&s->locks[b]);
 }
 
@@ -312,6 +393,8 @@ static void dpd_install(const struct dpd_key *k, struct net_device *out, u8 nat,
 {
 	int cpu;
 
+	if (!dpd_learn_allowed())
+		return;
 	/* RSS may deliver the two directions of a flow to different CPUs and
 	 * migrate a flow at any time.  Install every learned flow into every
 	 * CPU's shard so the local lookup always hits; learning is rare, so the
@@ -341,6 +424,7 @@ static void dpd_timer_fn(struct timer_list *t)
 					hlist_del(&f->node);
 					dev_put(f->out);
 					kfree_rcu(f, rcu);
+					atomic_dec(&s->nflows);
 				}
 			}
 			spin_unlock_bh(&s->locks[b]);
@@ -806,20 +890,9 @@ static int dpd_n_ing_ops;
 static int dpd_flows_count(void)
 {
 	int cpu, n = 0;
-	u32 b;
 
-	for_each_possible_cpu(cpu) {
-		struct dpd_shard *s = per_cpu_ptr(dpd_tbl, cpu);
-
-		for (b = 0; b < DPD_BUCKETS; b++) {
-			struct dpd_flow *f;
-
-			spin_lock_bh(&s->locks[b]);
-			hlist_for_each_entry(f, &s->buckets[b], node)
-				n++;
-			spin_unlock_bh(&s->locks[b]);
-		}
-	}
+	for_each_possible_cpu(cpu)
+		n += atomic_read(&per_cpu_ptr(dpd_tbl, cpu)->nflows);
 	return n;
 }
 
@@ -841,9 +914,12 @@ static int dpd_stats_show(struct seq_file *m, void *v)
 		tot.wan += st->wan;
 		tot.big += st->big;
 		tot.small += st->small;
-		seq_printf(m, "cpu%d lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu\n",
+		tot.evict += st->evict;
+		tot.limited += st->limited;
+		seq_printf(m, "cpu%d lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu evict=%llu limited=%llu\n",
 			   cpu, st->lookups, st->hits, st->prime, st->fast,
-			   st->miss, st->gso, st->lan, st->wan, st->big, st->small);
+			   st->miss, st->gso, st->lan, st->wan, st->big, st->small,
+			   st->evict, st->limited);
 		seq_printf(m, "  ret dev=%llu proto=%llu pull=%llu ver=%llu frag=%llu l4=%llu l4pull=%llu th=%llu slow=%llu\n",
 			   st->r_dev, st->r_proto, st->r_pull, st->r_ver, st->r_frag,
 			   st->r_l4, st->r_l4pull, st->r_th, st->r_slow);
@@ -851,7 +927,9 @@ static int dpd_stats_show(struct seq_file *m, void *v)
 	seq_printf(m, "total lookups=%llu hits=%llu prime=%llu fast=%llu miss=%llu gso=%llu lan=%llu wan=%llu big=%llu small=%llu\n",
 		   tot.lookups, tot.hits, tot.prime, tot.fast, tot.miss, tot.gso,
 		   tot.lan, tot.wan, tot.big, tot.small);
-	seq_printf(m, "flows=%d\n", dpd_flows_count());
+	seq_printf(m, "flows=%d shard_max=%u learn_rate=%u evict=%llu limited=%llu\n",
+		   dpd_flows_count(), dpd_shard_max, dpd_learn_rate,
+		   tot.evict, tot.limited);
 	return 0;
 }
 
@@ -886,6 +964,7 @@ static void dpd_delete_tuple(u8 proto, __be32 saddr, __be16 sport,
 				hlist_del(&f->node);
 				dev_put(f->out);
 				kfree_rcu(f, rcu);
+				atomic_dec(&s->nflows);
 			}
 			spin_unlock_bh(&s->locks[b]);
 		}
@@ -945,6 +1024,7 @@ static void dpd_flush(void)
 				hlist_del(&f->node);
 				dev_put(f->out);
 				kfree_rcu(f, rcu);
+				atomic_dec(&s->nflows);
 			}
 			spin_unlock_bh(&s->locks[b]);
 		}
@@ -966,12 +1046,34 @@ static struct notifier_block dpd_netdev_nb = {
 	.notifier_call = dpd_netdev_event,
 };
 
+/* Size the per-CPU shard from the machine instead of a fixed guess: each
+ * flow costs one entry per CPU, so the total table is bounded to roughly
+ * 1/32 of RAM, split across CPUs and rounded by the slab cost of an entry.
+ * A 2 GB/16-CPU box gets ~26k entries/shard (~54 MB total); a 256 MB/4-CPU
+ * box gets the 4096 floor (~2 MB).  The floor/ceiling keep both the chain
+ * length and the memory footprint sane. */
+static unsigned int dpd_auto_shard_max(void)
+{
+	u64 ram = (u64)totalram_pages() << PAGE_SHIFT;
+	u64 budget = ram / 32;
+	u64 per = budget / max_t(u32, num_possible_cpus(), 1) / 192;
+
+	return (unsigned int)clamp_t(u64, per, 4096, 65536);
+}
+
 static int __init dpd_init(void)
 {
 	struct net_device *devs[DPD_MAX_LAN + DPD_MAX_WAN];
 	int ret, cpu, i, n, nl;
 	u32 b;
 
+	if (!dpd_shard_max) {
+		dpd_shard_max = dpd_auto_shard_max();
+		pr_info("dpd-kmod: shard_max=%u (auto: %llu MB RAM, %u CPUs)\n",
+			dpd_shard_max,
+			((u64)totalram_pages() << PAGE_SHIFT) >> 20,
+			num_possible_cpus());
+	}
 	dpd_tbl = alloc_percpu(struct dpd_shard);
 	if (!dpd_tbl)
 		return -ENOMEM;
@@ -980,10 +1082,17 @@ static int __init dpd_init(void)
 		free_percpu(dpd_tbl);
 		return -ENOMEM;
 	}
+	dpd_rate_pcpu = alloc_percpu(struct dpd_rate);
+	if (!dpd_rate_pcpu) {
+		free_percpu(dpd_ing_tbl);
+		free_percpu(dpd_tbl);
+		return -ENOMEM;
+	}
 	dpd_stats_pcpu = alloc_percpu(struct dpd_stats);
 	if (!dpd_stats_pcpu) {
 		free_percpu(dpd_tbl);
 		free_percpu(dpd_ing_tbl);
+		free_percpu(dpd_rate_pcpu);
 		return -ENOMEM;
 	}
 	dpd_proc = proc_create("dpd_kmod", 0444, init_net.proc_net,
@@ -1094,6 +1203,7 @@ err_timer:
 	timer_shutdown_sync(&dpd_timer);
 	remove_proc_entry("dpd_kmod", init_net.proc_net);
 	free_percpu(dpd_stats_pcpu);
+	free_percpu(dpd_rate_pcpu);
 	free_percpu(dpd_ing_tbl);
 	free_percpu(dpd_tbl);
 	return ret;
@@ -1121,6 +1231,7 @@ static void __exit dpd_exit(void)
 		if (dpd_wans[i])
 			dev_put(dpd_wans[i]);
 	free_percpu(dpd_stats_pcpu);
+	free_percpu(dpd_rate_pcpu);
 	free_percpu(dpd_ing_tbl);
 	free_percpu(dpd_tbl);
 	pr_info("dpd-kmod: unloaded\n");
