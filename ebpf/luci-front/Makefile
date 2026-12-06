@@ -66,6 +66,7 @@ define Package/luci-front/install
 	$(INSTALL_CONF) ./files/luci_front.config $(1)/etc/config/luci_front
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/96-ebpf-front $(1)/etc/uci-defaults/96-ebpf-front
+	$(INSTALL_BIN) ./files/97-luci-ucode $(1)/etc/uci-defaults/97-luci-ucode
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/luci-front-report $(1)/usr/libexec/luci-front-report
 endef

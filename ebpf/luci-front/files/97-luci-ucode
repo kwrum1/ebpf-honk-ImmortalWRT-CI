@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The image ships ucode LuCI (luci-base 26.x).  uhttpd's stock config still
+# points lua_prefix at /usr/lib/lua/luci/sgi/uhttpd.lua, which this image does
+# not contain, so /cgi-bin/luci (login and every admin page) returns an error
+# behind luci-front.  Route the dynamic prefix to the ucode entrypoint.
+[ -f /usr/share/ucode/luci/uhttpd.uc ] || exit 0
+
+uci -q delete uhttpd.main.lua_prefix
+uci -q delete uhttpd.main.ucode_prefix
+uci add_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
+uci commit uhttpd
