@@ -105,20 +105,37 @@ fw4 逐轮同步，瓶颈在外部发送端/AC。
 
 10G 夹具（DUT 6 vCPU + 打流机 6 vCPU，VMXNET3，内部 vSwitch，MTU 9000）：
 TCP 9.0–9.6 Gbit/s，kmod 单次最佳上行 9546 / 下行 9106 Mbit/s，命中率
-99.99%；64B UDP 在 2 vCPU/4 vCPU 配置下 kmod 159k pps 对 fw4 offload 135k
-（+18%）。9G 时 DUT 只用 8–9% CPU，64B 时打流机/vSwitch 在 ~180k pps 封顶，
+99.99%。
+
 **1G 小包软件夹具（10.1.18.131，64 核，独立 netns，不影响容器）**：
-QEMU DUT 16 vCPU + 8 LAN tap + WAN 8 队列，固定 offered ~1.2M pps（64B）。
-fw4 offload 189.4k vs dpd-kmod **387.9k pps（+104.8%，2.05×）**，DUT CPU
-同为 ~38.5%。关键修复是 WAN TX 队列映射（`skb_get_hash` + `queue_mapping`），
-否则 8 队列只用一个、出口卡在 185k。**+30% 目标在 1G 小包软件夹具上已达成。**
-物理线速的绝对数字仍需硬件打流仪。RPS/RFS、IRQ 亲和、backlog、第二块 LAN vNIC、第二块 WAN vNIC 都试过：
-双 LAN + 双 WAN 时 WAN0 84k + WAN1 98k = **182k pps**，kmod 与 fw4off
-打平；瓶颈是宿主 vSwitch 的**聚合** ~200k pps，不是单 WAN 口。kernel
-pktgen 在 in-tree `CONFIG_NET_PKTGEN=m` 下 modprobe 会让打流机重启，已放弃；
-主机 I210 无 SR-IOV、无 10G 物理口。r3 X86 manifest 已核验含
-`kmod-dpd-kmod 6.18.60.0.1.0-r3`，r4 `-r4` 仍在 CI。模块新增以太网 WAN（邻居表取网关 MAC）与 all-CPU 流安装，同一
-份代码同时支持 PPPoE 和普通路由 WAN。两个关键修复：
+QEMU DUT 16 vCPU + 8 LAN tap + WAN 8 队列，64B，offered ~1.2–1.5M pps。
+之前“vSwitch 聚合 ~200k pps 封顶”的结论是错的：真正瓶颈是生产默认的
+`cake` 单队列 qdisc（dropped 15M+），所有模式都被卡在 ~388k。
+
+| qdisc | stock fw4 | fw4 offload | dpd-kmod r6 |
+|---|---:|---:|---:|
+| cake（1 队列） | 200.7k pps | 173.1k pps | **337k pps（+68% / +95%）** |
+| mq（8 个 fq 叶子） | 670.6k pps | 612.5k pps | **1.177M pps（+75.6% / +92%）** |
+
+mq 下 DUT 仅 16.3% CPU，命中 4.07M / miss 2.06k（99.95%）。关键修复是
+WAN TX 队列映射（`skb_get_hash` + `queue_mapping`），否则 8 队列只用一个、
+出口卡在 185k。**+30% 目标在该夹具上已达成**；物理线速的绝对数字仍需
+硬件打流仪。RPS/RFS、IRQ 亲和、backlog、双 LAN/双 WAN vNIC 都试过；
+kernel pktgen 在 in-tree `CONFIG_NET_PKTGEN=m` 下 modprobe 会让打流机重启，
+已放弃，改用 AF_PACKET 发生器。
+
+r6（`kmod-dpd-kmod 6.18.60.0.1.0-r6`）在 r5 基础上加了：按 5 元组记录真实
+LAN ingress ifindex（br-lan 下不再依赖 `skb_iif`/FDB/`mac_header`）、
+`/proc/net/dpd_kmod` 的 `flush`/`delete`、WAN down 的 netdevice notifier、
+`dpd_slow_mark` 慢路径门控。生产 PPPoE（`.242` AC + `.241` 拨号 + 真实
+LAN 口）已验证 DNS/HTTPS/延迟/2.66 Gbit/s，LAN+WAN 命中 262k/miss 4；
+kmod 与无 kmod 的上传吞吐一致（1G 链路饱和，无 debuff）。注意 netns 里
+跨 veth 的客户端会被 `skb_scrub_packet()` 置 `tc_skip_classify`，内核对
+TC ingress 和 `nf_ingress()` 一起跳过，因此 LAN 侧加速必须在真实 NIC 上验。
+
+模块已加入 `Config/X86.txt`（`CONFIG_PACKAGE_kmod-dpd-kmod=y`）和
+`Config/ROCKCHIP.txt`，不自动加载，由实验室 harness 的 `benchset.sh kmod`
+显式加载。同一份代码同时支持 PPPoE 和普通路由 WAN。两个早期关键修复：
 `NF_NETDEV_INGRESS` 在 `eth_type_trans()` 之后运行（data 已在 L3，不能按
 以太头解析），以及流表改为 `this_cpu_ptr`（消除跨核 cache/spinlock）。
 模块已加入 `Config/X86.txt`（`CONFIG_PACKAGE_kmod-dpd-kmod=y`），不自动
