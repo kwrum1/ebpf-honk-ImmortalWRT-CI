@@ -110,7 +110,10 @@ TCP 9.0–9.6 Gbit/s，kmod 单次最佳上行 9546 / 下行 9106 Mbit/s，命�
 **对 fw4 offload 的 +30% 在该主机上无法证明**（需要硬件 10G 打流仪/更多
 主机核）。RPS/RFS、IRQ 亲和、backlog、第二块 LAN vNIC、第二块 WAN vNIC 都试过：
 双 LAN + 双 WAN 时 WAN0 84k + WAN1 98k = **182k pps**，kmod 与 fw4off
-打平；瓶颈是宿主 vSwitch 的**聚合** ~200k pps，不是单 WAN 口。模块新增以太网 WAN（邻居表取网关 MAC）与 all-CPU 流安装，同一
+打平；瓶颈是宿主 vSwitch 的**聚合** ~200k pps，不是单 WAN 口。kernel
+pktgen 在 in-tree `CONFIG_NET_PKTGEN=m` 下 modprobe 会让打流机重启，已放弃；
+主机 I210 无 SR-IOV、无 10G 物理口。r3 X86 manifest 已核验含
+`kmod-dpd-kmod 6.18.60.0.1.0-r3`，r4 `-r4` 仍在 CI。模块新增以太网 WAN（邻居表取网关 MAC）与 all-CPU 流安装，同一
 份代码同时支持 PPPoE 和普通路由 WAN。两个关键修复：
 `NF_NETDEV_INGRESS` 在 `eth_type_trans()` 之后运行（data 已在 L3，不能按
 以太头解析），以及流表改为 `this_cpu_ptr`（消除跨核 cache/spinlock）。

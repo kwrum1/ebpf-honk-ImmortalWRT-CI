@@ -119,6 +119,12 @@ LAN0→WAN0 **3337 Mbit/s** up, LAN1→WAN1 **3359/3471 Mbit/s** up/down, with
 99.99 % hits; the reply leaves the correct LAN port because the bridge FDB is
 used when `skb_iif` is the bridge master.
 
+On this kernel/VMXNET3 image `pktgen` could not be used: building it both as
+an external module and in-tree with `CONFIG_NET_PKTGEN=m` made the generator
+VM reboot on `modprobe`, so the pps tests use an AF_PACKET generator.  The
+host has only 1GbE I210 NICs without SR-IOV, so a physical/SR-IOV 10G path is
+not available either.
+
 The fixture ceiling is the generator/vSwitch, not the module: at 9G the DUT
 uses 8-9 % of 6 vCPUs; at 64B the generator plus software vSwitch saturates at
 ~200k pps and the DUT is not CPU-bound.  Enabling RPS/RFS, setting IRQ
