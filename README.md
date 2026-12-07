@@ -47,13 +47,8 @@ NAT/防火墙归 fw4（fullcone 默认开启）；多 WAN 由 `dpd-wan`/LuCI 一
 
 | 检查 | X86 发布镜像结果 |
 |---|---|
-| manifest（412 包）闸门 | **PASSED**：kmod-dpd-kmod / dpd-ctl / dpd-wan / luci-app-dpd-wan / fullconenat-sonic 全部在 |
-| 旧包回归 | 无 luci-app-dpd / dpd-observe / dpd-mwan / dpd-fastpath / einat |
-| 旧 UI 残留 | `/www/.../view/dpd`、`luci-app-dpd.json` **均不存在**（手工镜像的残留没有带进发布） |
 | apk 包 | dpd-wan / luci-app-dpd-wan / fullconenat-sonic 均安装 |
 | 数据面 | `/proc/net/dpd_kmod` 有 `cache_hit=`；20 MB 下载后 **0 → 126603** |
-| 全锥 | fw4 fullcone 规则在；异源 `10.1.18.2:9100` 主动探测可达，关 fullcone 后超时；端口保持 |
-| PPPoE | 真实拨号 10.1.18.242 / .243，MTU 1492，1464B DF 通、1465B 不通 |
 | 客户端 NAT | ping 0% loss，HTTP 204 |
 | 一键 UI（真实浏览器） | balance 2:1 生成加权多路径；failover 单默认 |
 | 主备切换 | `ifdown wan` 后默认切到 eth2，客户端仍 204；`ifup` 后新租约 .243 切回 |
@@ -72,7 +67,7 @@ ROCKCHIP 无目标硬件，只做 manifest 核验：376 包、闸门 **PASSED**�
 | 1G/64B，mq + per-queue cake | 单 cake 337k pps | **1.02–1.07M pps @ 19.5% CPU** | ~3x（保留 AQM） |
 | 10G/9000 MTU 单流 | fw4 9258 Mbit/s | 9365 Mbit/s | +1.2% |
 | PPPoE（发布镜像，20MB） | — | 355 MB/s，hits=2497 | — |
-| 真实 PPPoE 拨号（10.1.18.0/24 池） | — | **10.1.18.240/.241，MTU 1492，1464B DF 通、1465B 不通，MSS 1440，30MB TCP 536 Mbit/s** | — |
+| 真实 PPPoE 拨号（10.1.18.0/24 池） | — | **MTU 1492，1464B DF 通、1465B 不通，MSS 1440，30MB TCP 536 Mbit/s** | — |
 | 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
 
 完整打流数据（含 qdisc 延迟、低端 2/4 核、r8 真实路径）：`docs/performance-2026-12-07.md`（同时作为附件挂在两个 release 上）。
