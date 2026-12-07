@@ -287,6 +287,22 @@ Integration controls were verified on the same build:
 * `dpd_slow_mark=1` + `ct mark set 0x1` in prerouting -> `hits=0`, `flows=0`,
   while the stack still forwards 760k pps (honk/ACL/tproxy decisions win).
 
+## Weighted load balancing (2026-12-07)
+
+Both uplinks healthy (on-link health probes), 22 client TCP flows through the
+DUT to a host that logs the source address, so each flow can be attributed:
+`10.18.0.2` = via pppoe-wan, `10.99.0.2` = via eth2/wan2.
+
+| uplink weights (wan:wan2) | via pppoe-wan | via eth2 |
+|---|---:|---:|
+| 1:1 | 11 | 11 |
+| 2:1 | 22 | 14 |
+
+The ECMP hash is L4 (`net.ipv4.fib_multipath_hash_policy=1`, set by dpd-wan),
+and `dpd_kmod` follows with `wan_ifname2=eth2`.  Failover (priority 1 = wan)
+keeps a single default and moves it to eth2 while wan is down, then back after
+ifup (new PPPoE lease).
+
 ## Full-cone NAT behavior (2026-12-07, home image)
 
 The rule being present is not the same as the mapping being full-cone, so this
