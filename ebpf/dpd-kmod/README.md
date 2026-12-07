@@ -287,6 +287,35 @@ Integration controls were verified on the same build:
 * `dpd_slow_mark=1` + `ct mark set 0x1` in prerouting -> `hits=0`, `flows=0`,
   while the stack still forwards 760k pps (honk/ACL/tproxy decisions win).
 
+## Upload latency and the WAN qdisc (2026-12-07)
+
+The same real PPPoE path, 300 MB upload from the LAN client, `ping` running
+throughout.  The DUT was at ~18 % sirq / 80 % idle while forwarding ~460
+Mbit/s, so the CPU is not the limit; the userspace `pppd` on the ISP side is
+(~460 Mbit down, ~310 Mbit up).
+
+| WAN egress qdisc on pppoe-wan | 300 MB upload | loaded RTT | loss |
+|---|---:|---:|---:|
+| `pfifo` (no AQM) | **59 s = 41 Mbit/s** | 32 ms | 0 % |
+| `cake diffserv4 nat` (production default) | **8.1 s = 310 Mbit/s** | 35.6 ms | 0 % |
+| `cake bandwidth 450Mbit` | 8.0 s = 298 Mbit/s | 35.1 ms | 0 % |
+
+Without AQM the burst overruns the slower upstream, the ISP tail-drops and
+TCP collapses; cake's codel keeps the queue short and the link at its real
+rate.  Shaping to a guessed rate does not add anything (450 Mbit is slightly
+slower than unlimited), so the default stays unlimited - the config comment
+"no upload option on purpose" is measured, not assumed.
+
+Two limits worth recording:
+
+* `mq` cannot be created on `pppoe-wan` (single TX queue), so `profile=mq`
+  falls back to cake/fq_codel there; the mq/mqcake profiles are for physical
+  multi-queue NICs only.
+* downloads are not covered by the egress qdisc; under a 460 Mbit download the
+  client saw 36-52 % ICMP loss and +14-17 ms RTT, all upstream of the DUT.
+  The ingress IFB redirect is deliberately not used because it would steal
+  packets from the cls_bpf chain (see router-qos.sh).
+
 ## Real PPPoE dial, NAT and MTU (2026-12-07, home image)
 
 The ISP side is a real rp-pppoe server in an isolated netns:
