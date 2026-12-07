@@ -49,7 +49,6 @@ dpd-honk
 dpd-wan
 luci-app-dpd-wan
 dpd-qos
-dpd-mwan
 firewall4
 # fullconenat-sonic 是**内核** full-cone 的开关（CONFIG_NF_NAT_FULLCONE），不是
 # 数据面 NAT：einat 才是 datapath 的 NAT，而这一包是 einat 停止/自检失败、
@@ -116,6 +115,19 @@ ca-bundle
 #   odhcpd-ipv6only  #25 把地址分配并给了全量 odhcpd（含 DHCPv4）。它必须消失：
 #                   留着它就是要么两个包抢同一批文件，要么 v4 地址没人发。
 FORBIDDEN="
+# The old TC/eBPF dataplane and the mwan3-style multi-WAN package are gone:
+# the only dataplane is kmod-dpd-kmod + dpd-ctl, and multi-WAN is dpd-wan +
+# luci-app-dpd-wan.  If any of these come back, the image is built from the
+# wrong tree (or a dependency dragged them in).
+dpd-fastpath
+einat-ebpf
+dpd-einat-sync
+dpd-napi
+router-acl
+dpd-acl
+dpd-mwan
+luci-app-dpd
+dpd-observe
 odhcpd-ipv6only
 # #23：honk 不再需要它（NFQUEUE 关了，DEPENDS 也摘了），镜像里不该再有。
 kmod-nft-queue

@@ -419,6 +419,19 @@ jobs:
             echo "!! the build finished without a firmware image -- refusing to publish" >&2
             exit 1
           fi
+          # Package gate for the DPD targets only: IPQ/MTK deliberately have
+          # no DPD packages (verify-drift enforces that), so the required list
+          # does not apply to them.
+          case "$WRT_CONFIG" in
+          X86|ROCKCHIP)
+            manifest=$(find . -maxdepth 1 -name '*.manifest' | head -1)
+            if [ -z "$manifest" ]; then
+              echo "!! no package manifest in upload/ -- refusing to publish" >&2
+              exit 1
+            fi
+            "$GITHUB_WORKSPACE/Scripts/verify-packages.sh" "$manifest"
+            ;;
+          esac
 
       - name: Build Provenance
         run: |
