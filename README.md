@@ -33,6 +33,26 @@ NAT/防火墙归 fw4（fullcone 默认开启）；多 WAN 由 `dpd-wan`/LuCI 一
 
 全锥已做行为验证（不只是规则存在）：LAN 客户机 `192.168.10.254:40000` 经 PPPoE WAN 访问 `10.1.18.1:9000`，ISP 侧看到的映射是 `10.1.18.240:40000`（端口保持）；同源回复可达，**从未通信过的 `10.1.18.2:9100` 主动发包也能到达客户机**。把 `fullcone=0` 后重启防火墙、换新端口再测：同源回复仍在，异源探测超时。
 
+## 发布镜像验收（2026-12-07）
+
+发布：`dpd-fw-wrt-X86-26.12.07-12.43.23`、`dpd-fw-wrt-ROCKCHIP-26.12.07-12.43.46`（provenance：immortalwrt 5df3093e，kernel 6.18.60，datapath dpd_kmod+dpdctl）。
+
+| 检查 | X86 发布镜像结果 |
+|---|---|
+| manifest（412 包）闸门 | **PASSED**：kmod-dpd-kmod / dpd-ctl / dpd-wan / luci-app-dpd-wan / fullconenat-sonic 全部在 |
+| 旧包回归 | 无 luci-app-dpd / dpd-observe / dpd-mwan / dpd-fastpath / einat |
+| 旧 UI 残留 | `/www/.../view/dpd`、`luci-app-dpd.json` **均不存在**（手工镜像的残留没有带进发布） |
+| apk 包 | dpd-wan / luci-app-dpd-wan / fullconenat-sonic 均安装 |
+| 数据面 | `/proc/net/dpd_kmod` 有 `cache_hit=`；20 MB 下载后 **0 → 126603** |
+| 全锥 | fw4 fullcone 规则在；异源 `10.1.18.2:9100` 主动探测可达，关 fullcone 后超时；端口保持 |
+| PPPoE | 真实拨号 10.1.18.242 / .243，MTU 1492，1464B DF 通、1465B 不通 |
+| 客户端 NAT | ping 0% loss，HTTP 204 |
+| 一键 UI（真实浏览器） | balance 2:1 生成加权多路径；failover 单默认 |
+| 主备切换 | `ifdown wan` 后默认切到 eth2，客户端仍 204；`ifup` 后新租约 .243 切回 |
+| 分流 | 24 条流在 2:1 权重下 **18 : 10**（pppoe-wan : eth2） |
+
+ROCKCHIP 无目标硬件，只做 manifest 核验：376 包、闸门 **PASSED**，必备包齐全、旧包不在。
+
 ## 性能提升（最终发布，2026-12-07）
 
 | 场景 | 基线 | dpd-kmod | 提升 |
