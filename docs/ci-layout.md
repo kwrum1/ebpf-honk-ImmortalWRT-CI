@@ -7,33 +7,31 @@ Last updated: 2026-10-28
 | Layer | Source | Notes |
 |---|---|---|
 | Firmware | `VIKINGYFY/immortalwrt` | the upstream tree, unchanged. Branch decides the flavour (see below). |
-| eBPF datapath | **this repository, `ebpf/`** | copied into `wrt/package/ebpf/` by `Scripts/Packages.sh`, for X86/ROCKCHIP only. |
+| DPD datapath | **this repository, `ebpf/`** | `dpd_kmod` + `dpd-ctl`, copied into `wrt/package/ebpf/` by `Scripts/Packages.sh`, for X86/ROCKCHIP only. |
 | Third-party packages | cloned by `Scripts/Packages.sh` | aurora theme, honk (upstream `kenzok8/openwrt-honk@main`; x86/RK additionally receive `patches/honk/honk-x86rk.patch`), v2ray-geodata, partexp. Only what actually lands in the image. |
 
-There is no second copy of the datapath anywhere: the firmware repo is
-upstream, and `ebpf/` here is the only place a `dpd_fastpath.bpf.c` change can
-live. The `ci` workflow in **kwrum1/dpd-fw** compiles it on every change (~1 minute)
-instead of finding out at the end of a 90-minute image build.
+The kernel module source lives here (`ebpf/dpd-kmod/`).  The userspace
+`dpdctl` and the kmod init/hotplug files live in **kwrum1/dpd-fw**
+(`packaging/router-dataplane/`), fetched before the build by
+`Scripts/Fetch-DPD.sh`: X86 uses `main`, ROCKCHIP uses `arm`.
 
-`einat-ebpf` is different: it is part of the DPD dataplane, so it is built and
-published by **kwrum1/dpd-fw** (`einat/` + `.github/workflows/einat.yml`). That
-workflow applies the p1/p2 datapath patches to a pinned `EHfive/einat-ebpf`
-commit, runs the netns e2e (EIM, EIF/full cone, ICMP, 20 MB TCP), and only then
-publishes the `einat-p2` release. This repository only downloads the binary
-(`ebpf/einat-ebpf/Makefile` pins the URL and both sha256 values).
+**kwrum1/dpd-fw** keeps the two DPD baselines: `main` for X86, `arm` for ARM.
+`Scripts/Fetch-DPD.sh` selects the branch from `WRT_CONFIG` and copies
+`packaging/router-dataplane/{src,files}` into `ebpf/router-dataplane/`; a build
+can pin a sha with `DPD_REF`.
 
 ## Branches and what they mean
 
 | Branch | Meaning | Built by |
 |---|---|---|
-| `owrt` | mainline tree, **PPE** flow offload (kernel flowtable) | EBPF-WRT-ALL, MTK-ALL, QCA-PPE |
+| `owrt` | mainline tree, **PPE** flow offload (kernel flowtable) | DPD-WRT-ALL, MTK-ALL, QCA-PPE |
 | `main` | Qualcomm **NSS firmware** variant (`qca-nss-drv`) | QCA-NSS |
 
 ## Workflows
 
 | Workflow | Configs | Source | Purpose |
 |---|---|---|---|
-| `EBPF-WRT-ALL` | X86, ROCKCHIP | `@owrt` | the eBPF images (datapath from `ebpf/`) |
+| `DPD-WRT-ALL` | X86, ROCKCHIP | `@owrt` | the eBPF images (datapath from `ebpf/`) |
 | `QCA-PPE` | IPQ60XX / IPQ807X (wifi yes/no) | `@owrt` | **PPE** variant |
 | `QCA-NSS` | IPQ60XX / IPQ807X (same four configs) | `@main` | **NSS firmware** variant |
 | `MTK-ALL` | MEDIATEK-WIFI-YES/NO | `@owrt` | MediaTek |
@@ -45,7 +43,7 @@ Automation, restored to the upstream shape:
 |---|---|---|
 | `Auto-Clean` | daily 22:00 UTC, or manual | delete yesterday's releases/tags/runs, then **trigger every build pipeline** |
 | `Cache-Clean` | Sundays 20:00 UTC, or manual | `gh cache delete --all` |
-| `EBPF-WRT-ALL` / `QCA-PPE` / `QCA-NSS` / `MTK-ALL` | on `Auto-Clean` completion, or manual | the images |
+| `DPD-WRT-ALL` / `QCA-PPE` / `QCA-NSS` / `MTK-ALL` | on `Auto-Clean` completion, or manual | the images |
 | `WRT-TEST` | manual only | one config |
 
 A push alone never starts a build: a nightly build always pins the source commit
