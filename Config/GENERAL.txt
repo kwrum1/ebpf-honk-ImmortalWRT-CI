@@ -6,8 +6,8 @@ CONFIG_PACKAGE_luci-app-honk=y
 # 透明代理可选（honk）。dpd-ctl 提供 dpdctl 和开机/热插拔加载脚本。
 CONFIG_PACKAGE_dpd-ctl=y
 CONFIG_PACKAGE_dpd-honk=y
-CONFIG_PACKAGE_dpd-observe=y
-CONFIG_PACKAGE_luci-app-dpd=y
+CONFIG_PACKAGE_dpd-wan=y
+CONFIG_PACKAGE_luci-app-dpd-wan=y
 CONFIG_PACKAGE_dpd-qos=y
 CONFIG_PACKAGE_kmod-dpd-kmod=y
 # --- DPD：qdisc/CAKE（router-qos）---
@@ -305,6 +305,7 @@ CONFIG_PACKAGE_kmod-fuse=n
 #     full-cone 实现互相冲突。已核实构建出的内核 .config：
 #         CONFIG_NF_NAT_FULLCONE=y        （net/netfilter/Kconfig:434 打过补丁）
 #     验证方法：Scripts/verify-packages.sh + 内核 config 里搜 FULLCONE。
+CONFIG_PACKAGE_fullconenat-sonic=y
 CONFIG_PACKAGE_kmod-nft-fullcone=n
 
 # --- USB 音频：路由器不需要声卡（上游默认带了 ALSA）---

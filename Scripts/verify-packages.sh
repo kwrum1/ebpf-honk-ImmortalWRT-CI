@@ -43,11 +43,11 @@ v2ray-geosite
 # router-acl are intentionally NOT part of the image any more.
 kmod-dpd-kmod
 dpd-ctl
-# Plugins and UI: dpd-honk is the only proxy plugin; dpd-observe composes the
-# status document; luci-app-dpd is the plugin page.
+# Plugins and UI: dpd-honk is the proxy plugin; dpd-wan/luci-app-dpd-wan are
+# the one-click multi-WAN backend/page.
 dpd-honk
-dpd-observe
-luci-app-dpd
+dpd-wan
+luci-app-dpd-wan
 dpd-qos
 dpd-mwan
 firewall4

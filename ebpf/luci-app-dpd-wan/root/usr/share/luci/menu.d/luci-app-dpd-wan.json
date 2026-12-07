@@ -1,0 +1,13 @@
+{
+	"admin/network/dpd-wan": {
+		"title": "多 WAN（负载/切换）",
+		"order": 75,
+		"action": {
+			"type": "view",
+			"path": "dpd-wan/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-dpd-wan" ]
+		}
+	}
+}

@@ -1,0 +1,21 @@
+{
+	"luci-app-dpd-wan": {
+		"description": "DPD multi-WAN",
+		"read": {
+			"ubus": {
+				"network.interface": [ "dump" ]
+			},
+			"uci": [ "dpd_wan", "network", "firewall" ],
+			"file": {
+				"/var/run/dpd-wan/*": [ "read" ]
+			}
+		},
+		"write": {
+			"uci": [ "dpd_wan" ],
+			"file": {
+				"/etc/init.d/dpd-wan": [ "exec" ],
+				"/usr/libexec/dpd-wan": [ "exec" ]
+			}
+		}
+	}
+}

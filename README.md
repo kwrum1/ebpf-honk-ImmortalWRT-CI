@@ -4,7 +4,7 @@
 （按流加速，不依赖 XDP/AF_XDP/DPDK，不挂 TC 快路径）；控制面、LuCI、
 honk 透明代理、CAKE/SmartDNS/调优随镜像发布。厂商源码为
 [VIKINGYFY/immortalwrt@owrt](https://github.com/VIKINGYFY/immortalwrt)，
-本仓库只携带 `honk/` 数据面/插件包、构建期配置与脚本。
+本仓库只携带 `ebpf/` 数据面/插件包、构建期配置与脚本。
 
 ## 型号与矩阵
 
@@ -24,10 +24,10 @@ X86/ROCKCHIP 镜像只包含 DPD 数据面。
 | `kmod-dpd-kmod` | 内核按流快路径（`dpd_kmod.ko`） |
 | `dpd-ctl` | `dpdctl` + `/etc/init.d/dpd-kmod` + iface hotplug |
 | `honk` / `dpd-honk` | 透明代理与编排（默认关闭） |
-| `dpd-observe` / `luci-app-dpd` | 状态文档与 LuCI |
+| `dpd-wan` / `luci-app-dpd-wan` | 一键多 WAN（负载均衡 / 主备） |
 | `router-qos` / `router-dns` / `router-tuning` | CAKE、SmartDNS、系统调优 |
 
-NAT/防火墙归 fw4；多 WAN 用 `wan_ifname2` + 策略路由。
+NAT/防火墙归 fw4（fullcone 默认开启）；多 WAN 由 `dpd-wan`/LuCI 一键配置（balance/failover），DPD 用 `wan_ifname2` 跟随。
 
 ## 性能提升（最终发布，2026-12-07）
 
@@ -66,7 +66,7 @@ NAT/防火墙归 fw4；多 WAN 用 `wan_ifname2` + 策略路由。
 
 ```
 ebpf/            数据面/插件包：dpd-kmod、router-dataplane(dpd-ctl)、dpd-honk、
-                 dpd-observe、dpd-qos、luci-app-dpd、luci-front 等
+                 dpd-wan、dpd-qos、luci-app-dpd-wan、luci-front 等
 Config/          GENERAL/X86/ROCKCHIP 构建配置
 Scripts/         Packages.sh、Fetch-DPD.sh、verify-packages.sh、Handles.sh
 patches/         honk 等上游补丁
