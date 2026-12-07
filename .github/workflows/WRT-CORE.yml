@@ -493,8 +493,7 @@ jobs:
             插件列表：${{env.WRT_LIST}}
 
             每个 release 都带 provenance-<CONFIG>.txt：固件源提交、配置、内核、
-            clang/libbpf 版本；X86/ROCKCHIP 另含 eBPF ABI、BPF 对象哈希与体积、
-            ebpf/ 源码树哈希。
+            DPD 数据面版本与源码树哈希。
 
   cache-rollover:
     name: Roll cache generations
