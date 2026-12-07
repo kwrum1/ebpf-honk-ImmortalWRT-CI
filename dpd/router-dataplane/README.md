@@ -33,10 +33,10 @@ eBPF 数据面快路径。一个 TC-ingress eBPF 程序 + 一个 userspace 控�
   （`dpdctl ifaces` 从 `/sys/class/net/<dev>/mtu` 学会），慢路径仍然由 fw4 负责，
   不重复改写。`option mss_clamp '0'` 可关（只在实验箱上用）。
 * **gate 为什么降级只有 logread 知道。** 现在每次判定都会写
-  `/var/run/ebpf/gate.json`（结构化：requested/effective/code/reason/checks）和
-  `/var/run/ebpf/gate`（4 行、给 shell 用）；`dpdctl status [-j]` 直接读它，
+  `/var/run/dpd/gate.json`（结构化：requested/effective/code/reason/checks）和
+  `/var/run/dpd/gate`（4 行、给 shell 用）；`dpdctl status [-j]` 直接读它，
   LuCI 的「网络 → 加速状态」页也读它。watchdog 每个 tick 还会写一份
-  `/var/run/ebpf/status.json`（`dpdctl status -j` 的快照），所以即使 ACL 不允许
+  `/var/run/dpd/status.json`（`dpdctl status -j` 的快照），所以即使 ACL 不允许
   执行命令，页面也能显示计数。
 
 计数器新增 `mss_clamp` / `mss_skip`：前者是真正改写的 SYN/SYN-ACK，后者是
@@ -521,7 +521,7 @@ flowtable-backed 重构。
 ## 3. 文件
 
 ```
-ebpf/router-dataplane/
+dpd/router-dataplane/
 ├── Makefile                      # OpenWrt 包定义；不用 CompileBPF（宿主缺 llc/opt/llvm-*）
 ├── src/
 │   ├── dpd_common.h              # BPF ↔ dpdctl 的共享 ABI、红线、钩子布局

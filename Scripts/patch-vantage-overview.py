@@ -2,7 +2,7 @@
 
 The theme's landing page ("Everything looks healthy") renders one chip per
 health check (CPU, memory, storage, Wi-Fi, ...). This adds one more chip in
-exactly that style, fed by /var/run/ebpf/status.json:
+exactly that style, fed by /var/run/dpd/status.json:
 
     eBPF       v4 86.7% · v6 45.0%
                stateful · 1,204 / 80 流
@@ -130,7 +130,7 @@ FETCH_NEW = ("\t\tpatch(el.fw, [\n"
              "\n"
              "\t\t/* feed the health row's eBPF chip (same file the status page uses) */\n"
              "\t\tvar self = this;\n"
-             "\t\tL.resolveDefault(callRead('/var/run/ebpf/status.json'), '').then(function(raw) {\n"
+             "\t\tL.resolveDefault(callRead('/var/run/dpd/status.json'), '').then(function(raw) {\n"
              "\t\t\tvar st = null;\n"
              "\t\t\ttry { st = JSON.parse(raw); } catch (e) {}\n"
              "\t\t\tself.ebpf = st || { attached: false };\n"
@@ -222,7 +222,7 @@ def main():
         import json
         d = json.load(io.open(acl, encoding="utf-8"))
         file_acl = d["luci-app-vantage"]["read"].setdefault("file", {})
-        for p in ("/var/run/ebpf/status.json", "/tmp/run/ebpf/status.json"):
+        for p in ("/var/run/dpd/status.json", "/tmp/run/dpd/status.json"):
             file_acl[p] = ["read"]
         io.open(acl, "w", encoding="utf-8", newline="\n").write(
             json.dumps(d, ensure_ascii=False, indent="\t") + "\n")

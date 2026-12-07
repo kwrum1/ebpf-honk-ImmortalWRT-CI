@@ -10,8 +10,8 @@
 #
 # 它检查的都是**机械可判定**的事实，不判断设计好坏：
 #
-#   1. 每个 ebpf/*/Makefile 里引用的 ./files/... 都存在（页面/脚本/配置漏提交）
-#   2. menu.d 里的 "path": "ebpf/x" 在某个 luci-app 的 view/ 下真有 x.js，
+#   1. 每个 dpd/*/Makefile 里引用的 ./files/... 都存在（页面/脚本/配置漏提交）
+#   2. menu.d 里的 "path": "dpd/x" 在某个 luci-app 的 view/ 下真有 x.js，
 #      且该文件被 Makefile 安装（页面没装进镜像）
 #   3. 每个 view/*.js 里 fs.read('/var/run/...') 的路径在 ACL 里被授权
 #      （页面能打开但读不到状态）
@@ -48,10 +48,10 @@ while IFS= read -r mk; do
 			bad "${mk#$ROOT/} 引用了不存在的 $ref"
 		fi
 	done < <(grep -oE '\./files/[A-Za-z0-9._/-]+' "$mk" | sort -u)
-done < <(find "$ROOT/ebpf" -name Makefile -type f | sort)
+done < <(find "$ROOT/dpd" -name Makefile -type f | sort)
 
 echo "== 2. menu.d 的 path 指向真实存在且会被安装的 view =="
-	for menu in "$ROOT"/ebpf/luci-app-*/files/menu-*.json; do
+	for menu in "$ROOT"/dpd/luci-app-*/files/menu-*.json; do
 	[ -f "$menu" ] || continue
 	while IFS= read -r path; do
 		[ -n "$path" ] || continue
@@ -59,11 +59,11 @@ echo "== 2. menu.d 的 path 指向真实存在且会被安装的 view =="
 		# (smartdns, honk); only the views this repository ships are ours to
 		# verify.
 		case "$path" in
-		ebpf/*) ;;
+		dpd/*) ;;
 		*) ok "${menu#$ROOT/}: $path (external page, skipped)"; continue ;;
 		esac
 		found=""
-		for app in "$ROOT"/ebpf/luci-app-*; do
+		for app in "$ROOT"/dpd/luci-app-*; do
 			view="$app/files/htdocs/luci-static/resources/view/$path.js"
 			[ -f "$view" ] || continue
 			if grep -qF "view/$path.js" "$app/Makefile"; then
@@ -80,11 +80,11 @@ echo "== 2. menu.d 的 path 指向真实存在且会被安装的 view =="
 done
 
 echo "== 3. 页面读取的 /var/run 路径在 ACL 里被授权 =="
-for js in "$ROOT"/ebpf/luci-app-*/files/htdocs/luci-static/resources/view/*/*.js; do
+for js in "$ROOT"/dpd/luci-app-*/files/htdocs/luci-static/resources/view/*/*.js; do
 	[ -f "$js" ] || continue
 	while IFS= read -r p; do
 		[ -n "$p" ] || continue
-		if grep -rqsF "\"$p\"" "$ROOT"/ebpf/luci-app-*/files/acl.d/; then
+		if grep -rqsF "\"$p\"" "$ROOT"/dpd/luci-app-*/files/acl.d/; then
 			ok "${js##*/}: $p"
 		else
 			bad "${js##*/} 读取 $p，但没有任何 acl.d 条目授权它"
@@ -94,7 +94,7 @@ for js in "$ROOT"/ebpf/luci-app-*/files/htdocs/luci-static/resources/view/*/*.js
 done
 
 echo "== 4. /etc/config 里的选项在包内被引用 =="
-for cfg in "$ROOT"/ebpf/*/files/*.config; do
+for cfg in "$ROOT"/dpd/*/files/*.config; do
 	[ -f "$cfg" ] || continue
 	pkgdir=$(dirname "$(dirname "$cfg")")
 	while IFS= read -r opt; do
@@ -103,10 +103,10 @@ for cfg in "$ROOT"/ebpf/*/files/*.config; do
 		# flow manager (auto_tune, the TTL knobs): dpd_fastpath.config is the
 		# single place the UI writes them, dpdfwd is what reads them.
 		if grep -rqs --exclude="$(basename "$cfg")" -- "$opt" "$pkgdir" ||
-			grep -rqs -- "$opt" "$ROOT/ebpf/dpdfwd"; then
+			grep -rqs -- "$opt" "$ROOT/dpd/dpdfwd"; then
 			ok "${cfg#$ROOT/}: $opt"
 		else
-			bad "${cfg#$ROOT/} 定义了 '$opt'，但 ${pkgdir#$ROOT/} 和 ebpf/dpdfwd 里都没有引用"
+			bad "${cfg#$ROOT/} 定义了 '$opt'，但 ${pkgdir#$ROOT/} 和 dpd/dpdfwd 里都没有引用"
 		fi
 	done < <(grep -oE '^[[:space:]]*(option|list)[[:space:]]+[A-Za-z0-9_]+' "$cfg" |
 		awk '{print $2}' | sort -u)
@@ -121,7 +121,7 @@ for stale in 'router_qos.global.upload' 'router_qos.global.download'; do
 	fi
 done
 if grep -qsE '^[[:space:]]*(option|list)[[:space:]]+(upload|download)' \
-	"$ROOT/ebpf/router-qos/files/router_qos.config"; then
+	"$ROOT/dpd/router-qos/files/router_qos.config"; then
 	bad "router_qos.config 又出现了 upload/download 选项（与 router-qos.sh 的 unlimited 设计冲突）"
 else
 	ok "router_qos.config 没有 upload/download"
@@ -171,19 +171,19 @@ for cfg in "$ROOT"/Config/IPQ*.txt "$ROOT"/Config/MEDIATEK*.txt \
 done
 [ "$leak" = 0 ] && ok "IPQ/MTK 的 Config 没有选中 DPD 数据面"
 
-# b) Packages.sh copies ebpf/ only inside the X86|ROCKCHIP branch
+# b) Packages.sh copies dpd/ only inside the X86|ROCKCHIP branch
 if awk '/^case "\$WRT_CONFIG" in/{on=1}
 	on && /^X86\|ROCKCHIP\)/{x86=1}
-	on && /ebpf\/ \$/ {if (!x86) exit 1}
+	on && /dpd\/ \$/ {if (!x86) exit 1}
 	on && /^esac/{on=0; x86=0}' "$ROOT/Scripts/Packages.sh"; then
-	ok "Packages.sh 的 ebpf/ 拷贝只在 X86|ROCKCHIP 分支"
+	ok "Packages.sh 的 dpd/ 拷贝只在 X86|ROCKCHIP 分支"
 else
-	bad "Packages.sh 会把 ebpf/ 拷进非 X86/ROCKCHIP 的构建"
+	bad "Packages.sh 会把 dpd/ 拷进非 X86/ROCKCHIP 的构建"
 	leak=1
 fi
 
 # c) every package that installs a BPF object excludes qualcommax
-for d in "$ROOT"/ebpf/*/; do
+for d in "$ROOT"/dpd/*/; do
 	[ -d "$d" ] || continue
 	objs=$(find "$d" -name "*.bpf.c" 2>/dev/null | wc -l)
 	[ "$objs" -gt 0 ] || continue
@@ -191,7 +191,7 @@ for d in "$ROOT"/ebpf/*/; do
 	case "$dep" in
 	*TARGET_qualcommax*) ;;
 	*)
-		bad "ebpf/$(basename "$d") 安装 BPF 对象但没有排除 TARGET_qualcommax"
+		bad "dpd/$(basename "$d") 安装 BPF 对象但没有排除 TARGET_qualcommax"
 		leak=1
 		;;
 	esac

@@ -16,7 +16,7 @@
 # the matrix once upstream lifts that restriction.
 #
 # The NSS-firmware counterpart is QCA-NSS (IPQ95xx, branch main).
-# The eBPF datapath (this repo's ebpf/) is X86/ROCKCHIP only and is never
+# The eBPF datapath (this repo's dpd/) is X86/ROCKCHIP only and is never
 # installed on these targets; their acceleration is kernel flow offloading.
 
 name: QCA-PPE

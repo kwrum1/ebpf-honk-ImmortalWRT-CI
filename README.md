@@ -4,7 +4,7 @@
 （按流加速，不依赖 XDP/AF_XDP/DPDK，不挂 TC 快路径）；控制面、LuCI、
 honk 透明代理、CAKE/SmartDNS/调优随镜像发布。厂商源码为
 [VIKINGYFY/immortalwrt@owrt](https://github.com/VIKINGYFY/immortalwrt)，
-本仓库只携带 `ebpf/` 数据面/插件包、构建期配置与脚本。
+本仓库只携带 `dpd/` 数据面/插件包、构建期配置与脚本。
 
 ## 型号与矩阵
 
@@ -81,7 +81,7 @@ ROCKCHIP 无目标硬件，只做 manifest 核验：376 包、闸门 **PASSED**�
 ## 构建与发布
 
 1. 触发 `DPD-WRT-ALL`（`workflow_dispatch` 或 Auto-Clean 完成）。
-2. `Scripts/Packages.sh` 把仓库 `ebpf/` 拷入 `package/ebpf/`；`Scripts/Fetch-DPD.sh`
+2. `Scripts/Packages.sh` 把仓库 `dpd/` 拷入 `package/dpd/`；`Scripts/Fetch-DPD.sh`
    从 `kwrum1/dpd-fw` 的 `arm` 分支拉取 `packaging/router-dataplane/{src,files}`
    （dpdctl 源码与 kmod init/hotplug）。
 3. 配置来自 `Config/GENERAL.txt` + `Config/X86.txt` / `Config/ROCKCHIP.txt`。
@@ -97,7 +97,7 @@ ROCKCHIP 无目标硬件，只做 manifest 核验：376 包、闸门 **PASSED**�
 ## 目录
 
 ```
-ebpf/            数据面/插件包：dpd-kmod、router-dataplane(dpd-ctl)、dpd-honk、
+dpd/            数据面/插件包：dpd-kmod、router-dataplane(dpd-ctl)、dpd-honk、
                  dpd-wan、dpd-qos、luci-app-dpd-wan、luci-front 等
 Config/          GENERAL/X86/ROCKCHIP 构建配置
 Scripts/         Packages.sh、Fetch-DPD.sh、verify-packages.sh、Handles.sh

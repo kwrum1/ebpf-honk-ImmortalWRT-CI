@@ -4,7 +4,7 @@
 # DPD-WRT-ALL: the DPD targets (X86, ROCKCHIP).
 #
 # Firmware source: VIKINGYFY/immortalwrt@owrt (the upstream tree, unchanged).
-# Datapath:        DPD (dpd_kmod + dpdctl); this repository's ebpf/ package tree is copied into package/ by
+# Datapath:        DPD (dpd_kmod + dpdctl); this repository's dpd/ package tree is copied into package/ by
 #                  Scripts/Packages.sh. Only these two configs get it; every
 #                  other target builds the stock package set.
 #

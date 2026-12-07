@@ -55,7 +55,7 @@ function ebpf_status(raw) {
 
 LOAD_OLD = "\t\t\tuci.load('system')\n\t\t]);"
 LOAD_NEW = ("\t\t\tuci.load('system'),\n"
-            "\t\t\tL.resolveDefault(fs.read('/var/run/ebpf/status.json'), '')\n"
+            "\t\t\tL.resolveDefault(fs.read('/var/run/dpd/status.json'), '')\n"
             "\t\t]);")
 
 FIELDS_OLD = "\t\t\t_('CPU usage (%)'),    cpuusage.cpuusage\n"

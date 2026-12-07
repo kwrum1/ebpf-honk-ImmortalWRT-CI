@@ -11,7 +11,7 @@ CONFIG_PACKAGE_luci-app-dpd-wan=y
 CONFIG_PACKAGE_dpd-qos=y
 CONFIG_PACKAGE_kmod-dpd-kmod=y
 # --- DPD：qdisc/CAKE（router-qos）---
-# 住在 ebpf/router-qos/，同样是纯脚本包（不编译任何东西），由 Packages.sh 拷贝。
+# 住在 dpd/router-qos/，同样是纯脚本包（不编译任何东西），由 Packages.sh 拷贝。
 # 默认 enabled='1'，且**不做速率整形**：它在 WAN 设备上 replace root qdisc，
 # 按链路速率自动挑调度器（cake diffserv4 + nat ≤ 1 Gbit/s，更快的链路或内核没有
 # cake 模块时用 fq_codel），只提供逐流公平和 AQM。
@@ -27,7 +27,7 @@ CONFIG_PACKAGE_kmod-dpd-kmod=y
 # 掐断 DPD 或改掉 fw4 匹配 zone 用的 iifname（实测见 router-qos.sh 头注释）。
 CONFIG_PACKAGE_router-qos=y
 # --- ebpf 性能档位：首启按 CPU/内存/网卡自动定档 ---
-# 住在 ebpf/router-tuning/，纯脚本包，由 Packages.sh 一起拷进 package/ebpf/。
+# 住在 dpd/router-tuning/，纯脚本包，由 Packages.sh 一起拷进 package/dpd/。
 # 它把「只能靠包选择做」的两条一起带上（Makefile 的 DEPENDS）：
 #   kmod-tcp-bbr -> BBRv1 本身（还自带 /etc/sysctl.d/12-tcp-bbr.conf）
 #   kmod-sched   -> 其 KCONFIG 含 CONFIG_NET_SCH_FQ，BBR 的首选 pacing qdisc
@@ -38,7 +38,7 @@ CONFIG_PACKAGE_router-qos=y
 # docs/kernel-and-tuning-research.md（含「为什么不换 XanMod 内核」）。
 CONFIG_PACKAGE_router-tuning=y
 # --- ebpf DNS：smartdns 做解析，dnsmasq 留作前端 ---
-# 住在 ebpf/router-dns/，纯脚本包。它只装两样东西：
+# 住在 dpd/router-dns/，纯脚本包。它只装两样东西：
 #   1. /etc/dnsmasq.conf —— dnsmasq 无条件读它（dnsmasq.init:948 的
 #      `[ -f "$dnsmasqconffile" ] && xappend "--conf-file=..."`），
 #      内容是 no-resolv + server=127.0.0.1#6053。**不写 /etc/config/dhcp。**
@@ -390,5 +390,5 @@ CONFIG_PACKAGE_kmod-sched-cake=y
 # CONFIG_PACKAGE_luci-app-firewall is not set
 
 # luci-front: the public HTTP(S) side of LuCI (built on pingora). uhttpd keeps the
-# Lua CGI and the ubus bridge, on loopback only. See ebpf/luci-front/.
+# Lua CGI and the ubus bridge, on loopback only. See dpd/luci-front/.
 CONFIG_PACKAGE_luci-front=y

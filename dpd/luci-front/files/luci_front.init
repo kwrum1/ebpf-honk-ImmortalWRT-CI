@@ -64,7 +64,7 @@ front_make_cert() {
 	mkdir -p "${crt%/*}" "${key%/*}"
 	umask 077
 	if /usr/bin/openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 7300 \
-		-subj "/C=CN/O=ebpf/CN=${cn}" \
+		-subj "/C=CN/O=dpd/CN=${cn}" \
 		-keyout "$key" -out "$crt" >/dev/null 2>&1; then
 		chmod 600 "$key"
 		logger -t luci-front "generated a self-signed certificate for ${cn}"

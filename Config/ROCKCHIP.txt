@@ -48,6 +48,6 @@ CONFIG_TARGET_KERNEL_PARTSIZE=128
 CONFIG_TARGET_ROOTFS_PARTSIZE=1024
 CONFIG_TARGET_ROOTFS_EXT4FS=n
 
-# DPD universal kernel fast path (ebpf/dpd-kmod). Not auto-probed; the
+# DPD universal kernel fast path (dpd/dpd-kmod). Not auto-probed; the
 # harness/Dpd init loads it with the deployment's lan_ifname/wan_ifname.
 CONFIG_PACKAGE_kmod-dpd-kmod=y

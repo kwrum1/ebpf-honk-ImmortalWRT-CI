@@ -7,10 +7,10 @@
 
 | # | 事项 | 落点 | 状态 |
 |---|---|---|---|
-| 1 | 快路径 TCP MSS clamp | `ebpf/router-dataplane/src/dpd_fastpath.bpf.c`、`dpd_common.h`（ABI 11）、新 map `dpd_mtu` | 已实现、已验收 |
+| 1 | 快路径 TCP MSS clamp | `dpd/router-dataplane/src/dpd_fastpath.bpf.c`、`dpd_common.h`（ABI 11）、新 map `dpd_mtu` | 已实现、已验收 |
 | 2 | `dpdctl status [-j]` | `src/dpdctl.c`，含 map `max_entries`、gate、计数器 | 已实现、已验收 |
-| 3 | 独立「加速状态」页 | `ebpf/luci-app-ebpf/files/htdocs/.../view/ebpf/status.js`、菜单、ACL | 已实现、静态验证 |
-| 4 | gate 原因可见 | `files/dpd-fastpath.sh` 的 `dpd_gate_publish()` → `/var/run/ebpf/gate[.json]`；`dpdctl`/LuCI 读取 | 已实现、已验收 |
+| 3 | 独立「加速状态」页 | `dpd/luci-app-dpd/files/htdocs/.../view/dpd/status.js`、菜单、ACL | 已实现、静态验证 |
+| 4 | gate 原因可见 | `files/dpd-fastpath.sh` 的 `dpd_gate_publish()` → `/var/run/dpd/gate[.json]`；`dpdctl`/LuCI 读取 | 已实现、已验收 |
 | 5 | 文档/CI 一致性 | `Config/GENERAL.txt`、`Scripts/verify-packages.sh`、新 `Scripts/verify-drift.sh`、两个 workflow | 已实现、已验收 |
 | 6 | ABI 12：cfg+stats 合一 | `dpd_common.h`（`struct dpd_cpu`）、`dpd_fastpath.bpf.c`、`dpdctl.c` 的读-改-写 | 已实现、已验收 |
 | 7 | 多 WAN 保留代理 mark | `dpd_fastpath.bpf.c` 写 mark 处 + `ebpf-mwan` 的 `ip rule .../0x0fffffff` | 已实现、待 multi-WAN 场景验收 |
@@ -53,16 +53,16 @@
 
 - `dpdctl status`：人类可读；`-j` 输出 JSON（`cfg` / `maps.max_entries` /
   `ifaces`（含 MTU、flags）/ `vlans` / `wans` / `stats` / `gate`）。
-  `gate` 是原样嵌入 `/var/run/ebpf/gate.json`（先校验是 JSON 对象，避免读到
+  `gate` 是原样嵌入 `/var/run/dpd/gate.json`（先校验是 JSON 对象，避免读到
   半写文件）。
 - `dpd_gate_mode()` 现在把判定结果落盘，而不是只写日志：
-  - `/var/run/ebpf/gate`：4 行（requested / effective / code / reason），给 shell。
-  - `/var/run/ebpf/gate.json`：同样的内容 + `checks{uplink,einat,einat_on_uplink,
+  - `/var/run/dpd/gate`：4 行（requested / effective / code / reason），给 shell。
+  - `/var/run/dpd/gate.json`：同样的内容 + `checks{uplink,einat,einat_on_uplink,
     honk,honk_p1}` + `at` / `uptime_s`。
   - code 是稳定 token：`ok`、`uci-disabled`、`mode-off`、`mode-observe`、
     `no-uplink`、`no-einat`、`einat-unknown`、`einat-not-on-uplink`、
     `honk-unpatched`、`chain-guard`。
-- watchdog 每个 tick（默认 20s）额外写 `/var/run/ebpf/status.json`
+- watchdog 每个 tick（默认 20s）额外写 `/var/run/dpd/status.json`
   （`dpdctl status -j` 的快照）；LuCI 页面优先用 `file.exec` 直接跑
   `dpdctl status -j`（2s 刷新），拿不到权限时退回读快照。
 - `dpdctl` 不再依赖 libbpf：map 访问改为 `src/dpd_bpf.h` 里的 `bpf(2)`
@@ -148,7 +148,7 @@ B5 是本轮唯一「会实际伤到用户」的缺陷的直接证据：同一�
 | E2 | 负向：加一个没人读的配置项 | 必须失败 | `FAIL ... 'bogus_drift_test'`，rc=1 | PASS |
 | E3 | `router_qos.global.upload` 残留 | 0 处 | 0 处 | PASS |
 | E4 | REQUIRED ∩ FORBIDDEN | 空集 | 27 / 56，无交集 | PASS |
-| E5 | 菜单 path → view 文件 → Makefile 安装 | 全链路存在 | `ebpf/status` 通过；`smartdns/*`、`honk/*` 标记为外部页面跳过 | PASS |
+| E5 | 菜单 path → view 文件 → Makefile 安装 | 全链路存在 | `dpd/status` 通过；`smartdns/*`、`honk/*` 标记为外部页面跳过 | PASS |
 
 ### 4.6 ABI 12（cfg + 计数器合一）
 
@@ -306,9 +306,9 @@ ebpf-server  10.1.18.232  6.18.55
 # 构建
 clang -target bpf -g -O2 -D__KERNEL__ -D__BPF_TRACING__ \
       -I<toolchain include> -I<bpf headers> \
-      -c ebpf/router-dataplane/src/dpd_fastpath.bpf.c -o dpd_fastpath.bpf.o
+      -c dpd/router-dataplane/src/dpd_fastpath.bpf.c -o dpd_fastpath.bpf.o
 zig cc -target x86_64-linux-musl -static -O2 \
-      -I<kernel uapi headers> -o dpdctl ebpf/router-dataplane/src/dpdctl.c
+      -I<kernel uapi headers> -o dpdctl dpd/router-dataplane/src/dpdctl.c
 
 # 装载与配置
 tc qdisc add dev lan0 clsact

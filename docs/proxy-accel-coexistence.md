@@ -56,7 +56,7 @@
 | F2 | 我们发货的内核 **6.18.55** 有 `BPF_F_BEFORE` / `BPF_F_AFTER`，uapi 里有 `relative_fd/relative_id/expected_revision`；**libbpf 头里 `bpf_link_create_opts.tcx` 也有这三个字段** | `linux-6.18.55/include/uapi/linux/bpf.h:1223,1649`；`staging_dir/.../include/bpf/bpf.h:443` |
 | F3 | 出厂/镜像里 honk 的策略是 `dip(geoip: cn) && !dport(53) -> direct(must)`、`domain(geosite: cn) -> direct`、`fallback: direct`；`dial_mode: domain`；`nfqueue_enable: false`（我们的裁剪） | `root-x86/etc/honk/config.dae`、`/usr/share/honk/default-config.dae`、`system.dae` |
 | F4 | 内核只有 `CONFIG_TCP_CONG_CUBIC=y`（`DEFAULT_TCP_CONG="cubic"`），**没有 BBR**，manifest 里也没有 bbr 模块 | `linux-6.18.55/.config` + 镜像 manifest |
-| F5 | `option mtu_fix 1` 在出厂 firewall 里（fw4 给转发流量加 `TCPMSS clamp`）；**dpd 完全不做 MSS**；einat 的注释明确把 MSS 推给 firewall（`option mtu_fix`） | 镜像 rootfs `/etc/config/firewall:28`；`einat-ebpf/files/einat.init:37`、`README.md:22` |
+| F5 | `option mtu_fix 1` 在出厂 firewall 里（fw4 给转发流量加 `TCPMSS clamp`）；**dpd 完全不做 MSS**；einat 的注释明确把 MSS 推给 firewall（`option mtu_fix`） | 镜像 rootfs `/etc/config/firewall:28`；`einat-dpd/files/einat.init:37`、`README.md:22` |
 | F6 | 三条链的挂载点：honk = **br-lan 的 TCX**（ingress/egress）；dpd = **br-lan 的 classic filter**；einat = **WAN 的 TCX**（ingress `ingress_rev_snat` / egress `egress_snat`）。同 hook 上 TCX 先于 classic | 上一轮 `bpftool net show` 实测 + 本轮 closure 复现 |
 | F7 | honk 文档明确写了**内核直连 offload**：`RoutingMeta` bit 57 `OFFLOAD`；`Direct` 模式 "normalize every non-`must`, non-`block` flow to `direct` and offload it"；"No flow is sent to userspace merely because its policy is compiled." | honk `doc/en/design/datapath.md` §Route-time direct offload、`routing.md` |
 | F8 | 哪些直连**不** offload：非 `must` 且**域名终局性未定**的直连 → `ControlPlaneRouting`（进用户态嗅探 SNI） | honk `doc/en/design/routing.md` §Compiled routing decision plane |
@@ -376,7 +376,7 @@ harness 自己的汇总：**PASS=12 FAIL=4**。
 
 - `crates/honk-ebpf-common/src/lib.rs`：新增 `DIRECT_UNSPEC_MARK = 0x2000_0000`
   （避开 TPROXY `0x0800_0000`、CLASSIFIED `0x4000_0000`、NFQUEUE `0x8000_0000`）。
-- `crates/honk-ebpf/src/ingress.rs`：
+- `crates/honk-dpd/src/ingress.rs`：
   - 4 个 direct 出口（UDP 缓存直连、TCP 缓存直连、TCP conn-state 满、首包 direct/offload）：
     `set_mark(mark | CLASSIFIED_MARK | DIRECT_UNSPEC_MARK)` + `return TC_ACT_UNSPEC`；
   - bridge master/slave 第二次遍历：看到 `DIRECT_UNSPEC_MARK` 直接返回 `TC_ACT_UNSPEC`

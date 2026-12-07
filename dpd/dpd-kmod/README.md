@@ -92,8 +92,8 @@ pushes an Ethernet header when transmitting to the LAN device.
 
 ```
 # inside an OpenWrt/ImmortalWrt build tree
-cp -a ebpf/dpd-kmod package/ebpf/
-make package/ebpf/dpd-kmod/compile V=s
+cp -a dpd/dpd-kmod package/dpd/
+make package/dpd/dpd-kmod/compile V=s
 # result: build_dir/target-*/linux-*/dpd-kmod-0.1.0/dpd_kmod.ko
 ```
 

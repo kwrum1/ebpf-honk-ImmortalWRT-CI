@@ -18,7 +18,7 @@ What this repository contributes is **additive**, plus a few scripted edits:
 
 | Kind | Where | Merge burden |
 |---|---|---|
-| eBPF datapath packages (8 dirs) | this repo, `ebpf/` | none - upstream has no such packages; copied into `package/` at build time |
+| eBPF datapath packages (8 dirs) | this repo, `dpd/` | none - upstream has no such packages; copied into `package/` at build time |
 | Third-party packages (aurora, honk, v2ray-geodata, partexp) | cloned in `Scripts/Packages.sh` | none |
 | Edits to upstream files (x86 GPU trim, firewall4 offload default, target.mk, dnsmasq/odhcpd handover) | `Scripts/Handles.sh`, `Scripts/Settings.sh` | pattern-anchored `sed`, checked by `Scripts/upstream-check.sh` |
 | Build config | `Config/{X86,ROCKCHIP,GENERAL,...}.txt` | none; they are `.config` fragments, not source |
@@ -29,7 +29,7 @@ workflow** any more. It can be archived or deleted.
 ## Why not a patch file for everything
 
 The datapath is new files, so a patch would have to be an "add these 78 files"
-patch - a copy with extra steps. Packaging it as `ebpf/` (a local feed) is the
+patch - a copy with extra steps. Packaging it as `dpd/` (a local feed) is the
 same thing with a simpler failure mode: a missing package is a build error, not
 a fuzzily-applied hunk.
 
@@ -47,7 +47,7 @@ It is part of the DPD dataplane, so its source build lives in **kwrum1/dpd-fw**
 both anchored, both fail loudly on drift -- runs the netns e2e
 (`einat/tests/einat-e2e-nat.sh`), and only then publishes the `einat-p2`
 release. This repository only pins the URL and the two sha256 values in
-`ebpf/einat-ebpf/Makefile`. Upstream drift is handled in dpd-fw the same way:
+`dpd/einat-dpd/Makefile`. Upstream drift is handled in dpd-fw the same way:
 bump the pin, fix the anchor, run the job.
 
 ## Following upstream
@@ -68,6 +68,6 @@ bump the pin, fix the anchor, run the job.
 | Question | Answer |
 |---|---|
 | Is the OS from my tree? | No. It is upstream `owrt`/`main`, cloned per build. |
-| Where does the eBPF code live? | this repo's `ebpf/` (copied to `package/ebpf/`), built only for X86/ROCKCHIP |
+| Where does the eBPF code live? | this repo's `dpd/` (copied to `package/dpd/`), built only for X86/ROCKCHIP |
 | Do I have to merge upstream? | No. The only thing that can drift is the anchor list; `Scripts/upstream-check.sh` watches it. |
 | How do I know which datapath a release has? | `provenance-<CONFIG>.txt`: firmware commit + `ebpf_abi` + `ebpf_object` sha256 + `ebpf_src_tree` sha256 |

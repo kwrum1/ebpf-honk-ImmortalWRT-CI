@@ -228,13 +228,13 @@ UPDATE_PACKAGE "v2ray-geodata" "kenzok8/wall" "main" "pkg" "v2ray-geoip v2ray-ge
 UPDATE_PACKAGE "partexp" "sirpdboy/luci-app-partexp" "main"
 
 # =============================================================================
-# 本项目自己的包：ebpf/（DPD 数据面：dpd_kmod + dpdctl + 插件）
+# 本项目自己的包：dpd/（DPD 数据面：dpd_kmod + dpdctl + 插件）
 # =============================================================================
-# ebpf/ 是**唯一**的分发逻辑归属地，所以它必须是「仓库内一个目录」，而不是
+# dpd/ 是**唯一**的分发逻辑归属地，所以它必须是「仓库内一个目录」，而不是
 # 散落在 upstream 文件里的改动。它不属于任何第三方仓库，所以走本地拷贝而不是
 # git clone —— 落地方式与 UPDATE_PACKAGE 一致（都进构建树的 package/）。
 #
-# 整个 ebpf/ 一起拷，不逐个列举：以后往里加包不需要
+# 整个 dpd/ 一起拷，不逐个列举：以后往里加包不需要
 # 再改这个脚本，符合「所有分发逻辑一个目录」的约定。
 #
 # 找不到就**直接失败**。静默产出一个「没有数据面」的固件是最糟的结果：
@@ -242,38 +242,38 @@ UPDATE_PACKAGE "partexp" "sirpdboy/luci-app-partexp" "main"
 # 里也登记了 dpd-fastpath 作为第二道闸。
 # DPD 数据面只给 X86 / ROCKCHIP。IPQ / MTK 走原版逻辑（NSS + 原版 honk），
 # 不拷贝、也不启用 DPD/插件这一套；它们的 GENERAL 用的是原版清单。
-# ebpf/ is the only carrier of the DPD datapath (dpd_kmod + dpdctl +
+# dpd/ is the only carrier of the DPD datapath (dpd_kmod + dpdctl +
 # full-cone NAT + router-* packages). It is installed for X86/ROCKCHIP only:
 # IPQ/MTK keep their stock NSS/PPE path and the mainline package set.
 #
 # It must come from the firmware tree that is being built --
-# $GITHUB_WORKSPACE/ebpf -- and from nowhere else: a second copy in this
+# $GITHUB_WORKSPACE/dpd -- and from nowhere else: a second copy in this
 # repository used to shadow it and shipped whatever it happened to contain.
 case "$WRT_CONFIG" in
 X86|ROCKCHIP)
-	EBPF_ROOT="$GITHUB_WORKSPACE/ebpf"
+	DPD_ROOT="$GITHUB_WORKSPACE/dpd"
 
-	if [ ! -d "$EBPF_ROOT/router-dataplane" ]; then
+	if [ ! -d "$DPD_ROOT/router-dataplane" ]; then
 		echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-		echo "!! FATAL: $EBPF_ROOT/router-dataplane not found."
-		echo "!! This repository must carry ebpf/router-dataplane (it is the"
+		echo "!! FATAL: $DPD_ROOT/router-dataplane not found."
+		echo "!! This repository must carry dpd/router-dataplane (it is the"
 		echo "!! datapath source; the firmware tree is upstream VIKINGYFY/immortalwrt)."
 		echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
 		exit 1
 	fi
 
 	echo " "
-	rm -rf ./package/ebpf
-	mkdir -p ./package/ebpf
-	cp -rf "$EBPF_ROOT"/. ./package/ebpf/
-	find ./package/ebpf -type f \( -name '*.sh' -o -name '*.init' -o -name '*-dpd-fastpath' \) \
+	rm -rf ./package/dpd
+	mkdir -p ./package/dpd
+	cp -rf "$DPD_ROOT"/. ./package/dpd/
+	find ./package/dpd -type f \( -name '*.sh' -o -name '*.init' -o -name '*-dpd-fastpath' \) \
 		-exec sed -i 's/\r$//' {} \; -exec chmod 0755 {} \;
 
 	# Provenance: hash the exact source directory that is compiled, not the
 	# one we intended to copy.
-	DPD_SRC_SHA=$(find ./package/ebpf -type f \( -name '*.c' -o -name '*.h' \) -print0 |
+	DPD_SRC_SHA=$(find ./package/dpd -type f \( -name '*.c' -o -name '*.h' \) -print0 |
 		sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
-	echo "DPD datapath installed into package/ (from $EBPF_ROOT)"
+	echo "DPD datapath installed into package/ (from $DPD_ROOT)"
 	echo "DPD datapath src sha256: $DPD_SRC_SHA"
 	if [ -n "$GITHUB_ENV" ]; then
 		echo "DPD_SRC_SHA=$DPD_SRC_SHA" >> "$GITHUB_ENV"

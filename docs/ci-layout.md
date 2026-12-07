@@ -7,17 +7,17 @@ Last updated: 2026-10-28
 | Layer | Source | Notes |
 |---|---|---|
 | Firmware | `VIKINGYFY/immortalwrt` | the upstream tree, unchanged. Branch decides the flavour (see below). |
-| DPD datapath | **this repository, `ebpf/`** | `dpd_kmod` + `dpd-ctl`, copied into `wrt/package/ebpf/` by `Scripts/Packages.sh`, for X86/ROCKCHIP only. |
+| DPD datapath | **this repository, `dpd/`** | `dpd_kmod` + `dpd-ctl`, copied into `wrt/package/dpd/` by `Scripts/Packages.sh`, for X86/ROCKCHIP only. |
 | Third-party packages | cloned by `Scripts/Packages.sh` | aurora theme, honk (upstream `kenzok8/openwrt-honk@main`; x86/RK additionally receive `patches/honk/honk-x86rk.patch`), v2ray-geodata, partexp. Only what actually lands in the image. |
 
-The kernel module source lives here (`ebpf/dpd-kmod/`).  The userspace
+The kernel module source lives here (`dpd/dpd-kmod/`).  The userspace
 `dpdctl` and the kmod init/hotplug files live in **kwrum1/dpd-fw**
 (`packaging/router-dataplane/`), fetched before the build by
 `Scripts/Fetch-DPD.sh`: X86 uses `main`, ROCKCHIP uses `arm`.
 
 **kwrum1/dpd-fw** keeps the two DPD baselines: `main` for X86, `arm` for ARM.
 `Scripts/Fetch-DPD.sh` selects the branch from `WRT_CONFIG` and copies
-`packaging/router-dataplane/{src,files}` into `ebpf/router-dataplane/`; a build
+`packaging/router-dataplane/{src,files}` into `dpd/router-dataplane/`; a build
 can pin a sha with `DPD_REF`.
 
 ## Branches and what they mean
@@ -31,7 +31,7 @@ can pin a sha with `DPD_REF`.
 
 | Workflow | Configs | Source | Purpose |
 |---|---|---|---|
-| `DPD-WRT-ALL` | X86, ROCKCHIP | `@owrt` | the eBPF images (datapath from `ebpf/`) |
+| `DPD-WRT-ALL` | X86, ROCKCHIP | `@owrt` | the eBPF images (datapath from `dpd/`) |
 | `QCA-PPE` | IPQ60XX / IPQ807X (wifi yes/no) | `@owrt` | **PPE** variant |
 | `QCA-NSS` | IPQ60XX / IPQ807X (same four configs) | `@main` | **NSS firmware** variant |
 | `MTK-ALL` | MEDIATEK-WIFI-YES/NO | `@owrt` | MediaTek |
@@ -68,6 +68,6 @@ rebuilding it.
   in `Scripts/Handles.sh`: IPQ/MTK acceleration *is* the flowtable. The script
   asserts this at build time and prints `offload: <CONFIG> keeps ...`.
 * Do not point a workflow back at a fork of immortalwrt: the firmware source is
-  upstream, the datapath is `ebpf/`.
+  upstream, the datapath is `dpd/`.
 * Third-party clones live in `Scripts/Packages.sh` and must be listed in
   `Scripts/verify-packages.sh` so a package that silently drops out is noticed.
