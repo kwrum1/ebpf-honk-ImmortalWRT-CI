@@ -31,13 +31,14 @@ return view.extend({
 	load: function() {
 		return Promise.all([
 			uci.load('dpd_wan'),
-			callIfaces().catch(function() { return { interface: [] }; }),
+			/* rpc.declare({expect:{interface:[]}}) resolves to the array itself */
+			callIfaces().catch(function() { return []; }),
 			readStatus()
 		]);
 	},
 
 	render: function(data) {
-		var ifaces = (data[1].interface || []).filter(function(i) {
+		var ifaces = (data[1] || []).filter(function(i) {
 			return i.interface !== 'lan' && i.interface !== 'loopback';
 		});
 		var status = data[2];
@@ -124,12 +125,15 @@ return view.extend({
 
 			uci.save();
 			return callApply(10000, false)
+				/* synchronous apply so the reloaded page shows real state,
+				 * then restart so the health daemon runs the new config */
+				.then(function() { return fs.exec('/usr/libexec/dpd-wan', [ 'apply' ]); })
 				.then(function() { return fs.exec('/etc/init.d/dpd-wan', [ 'restart' ]); })
+				.then(function() { return new Promise(function(r) { setTimeout(r, 1500); }); })
 				.then(function() {
 					ui.addNotification(null, E('p', {}, '多 WAN 已应用。'), 'info');
-					return fs.exec('/usr/libexec/dpd-wan', [ 'apply' ]);
+					location.reload();
 				})
-				.then(function() { location.reload(); })
 				.catch(function(e) {
 					ui.addNotification(null, E('p', {}, '应用失败：' + e), 'error');
 				});

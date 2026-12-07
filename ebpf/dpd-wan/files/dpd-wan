@@ -36,12 +36,17 @@ iface_gw() {
 }
 
 collect() {
-	: > "$STATE/uplinks"
+	# Build in a private file and rename: the daemon and a UI apply can run at
+	# the same time, and readers must never see a half-written table.
+	local tmp="$STATE/uplinks.$$"
+	: > "$tmp"
 	local s ifn l3 gw w p st
+	# Anonymous sections show up as "@uplink[0]"; config_get() cannot resolve
+	# that name, so read the values through uci(1).
 	for s in $(uci show "$CONF" 2>/dev/null | sed -n "s/^$CONF\.\([^.]*\)=uplink$/\1/p"); do
-		config_get ifn "$s" interface
-		config_get w "$s" weight 1
-		config_get p "$s" priority 1
+		ifn=$(uci -q get "$CONF.$s.interface")
+		w=$(uci -q get "$CONF.$s.weight"); w=${w:-1}
+		p=$(uci -q get "$CONF.$s.priority"); p=${p:-1}
 		[ -n "$ifn" ] || continue
 		l3=$(iface_l3 "$ifn")
 		[ -n "$l3" ] || continue
@@ -51,8 +56,9 @@ collect() {
 		   ping -I "$l3" -c 1 -W 1 "$gw" >/dev/null 2>&1; then
 			st=up
 		fi
-		printf '%s %s %s %s %s %s\n' "$ifn" "$l3" "$gw" "$w" "$p" "$st" >> "$STATE/uplinks"
+		printf '%s %s %s %s %s %s\n' "$ifn" "$l3" "$gw" "$w" "$p" "$st" >> "$tmp"
 	done
+	mv "$tmp" "$STATE/uplinks"
 }
 
 fw4_ensure() {
@@ -85,7 +91,14 @@ route_apply() {
 		done < "$STATE/uplinks"
 		plan="balance:$nh"
 	fi
-	[ -n "$plan" ] || return
+	# Never tear the default route down because a transient probe (netifd/
+	# ubus busy during a restart) reported nothing: keep the last good route
+	# and let the next loop retry.
+	if [ "$mode" = "failover" ]; then
+		[ -n "$best" ] || { log "no healthy uplink, keeping current route"; return 0; }
+	else
+		[ "$n" -gt 0 ] || { log "no healthy uplink, keeping current route"; return 0; }
+	fi
 	[ "$(cat "$STATE/route" 2>/dev/null)" = "$plan" ] && return
 	ip route del default 2>/dev/null
 	if [ "$mode" = "failover" ]; then
@@ -131,7 +144,8 @@ apply() {
 		fw4_ensure
 		route_apply "$mode" "$target"
 		dpd_apply
-		{ echo "mode=$mode target=$target interval=$interval"; cat "$STATE/uplinks"; } > "$STATE/status"
+		{ echo "mode=$mode target=$target interval=$interval"; cat "$STATE/uplinks"; } > "$STATE/status.$$"
+		mv "$STATE/status.$$" "$STATE/status"
 	else
 		: > "$STATE/status"
 		rm -f "$STATE/uplinks" "$STATE/route"

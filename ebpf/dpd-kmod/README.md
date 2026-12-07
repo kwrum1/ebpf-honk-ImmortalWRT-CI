@@ -287,6 +287,37 @@ Integration controls were verified on the same build:
 * `dpd_slow_mark=1` + `ct mark set 0x1` in prerouting -> `hits=0`, `flows=0`,
   while the stack still forwards 760k pps (honk/ACL/tproxy decisions win).
 
+## Real PPPoE dial, NAT and MTU (2026-12-07, home image)
+
+The ISP side is a real rp-pppoe server in an isolated netns:
+
+```
+pppoe-server -I veth-u -L 10.1.18.1 -R 10.1.18.240-250 -N 8 -C lab -S lab
+              -O /etc/ppp/pppoe-server-options
+# options: require-pap, lcp-echo 10/3, mtu 1492, mru 1492, ms-dns 223.5.5.5
+```
+
+The netns NATs the pool out a veth to the build host, which MASQUERADEs it to
+the lab uplink, so the DUT gets genuine internet, not a sink.  A LAN client
+(192.168.10.254, default via the DUT) then goes client -> DUT NAT -> pppoe-wan
+-> ISP -> internet.
+
+| check | result |
+|---|---|
+| DUT dial | `pppoe-wan` 10.1.18.240 peer 10.1.18.1, **mtu 1492** |
+| redial after `ifdown/ifup wan` | new pool lease 10.1.18.241, default back on pppoe-wan |
+| client ping 223.5.5.5 | 0 % loss, 31-34 ms |
+| DNS through 223.5.5.5 | resolves, HTTP 204 / HTTPS 200 |
+| ICMP DF 1464 B payload (1492 total) | **passes** |
+| ICMP DF 1465/1472 B (1493/1500 total) | fails, no fragmentation |
+| fw4 MSS clamp | `tcp option maxseg size set rt mtu` on ingress and egress |
+| observed TCP MSS both sides | **1440** = 1492 - 40 - 12 (timestamps) |
+| 30 MB TCP download through NAT | md5 identical, ~536 Mbit/s |
+| dpd-kmod during the transfer | +39 k lookups, 99.6 % hit |
+
+The 10.1.18.0/24 pool also matches the lab management subnet, so the peer is
+reachable without extra routes, and the pool range avoids .1/.131.
+
 ## Functional acceptance on r6 (2026-12-07)
 
 | area | result |
