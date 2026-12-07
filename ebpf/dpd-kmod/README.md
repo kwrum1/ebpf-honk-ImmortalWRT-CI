@@ -453,6 +453,11 @@ dropped 12M+ packets); r8 halves the CPU at the same load rather than raising
 that ceiling. A 1024-entry cache triggers the per-CPU allocator's warning on
 this kernel; 256 entries (8 KiB/CPU) is the stable point.
 
+On the real PPPoE/NAT path at ~460 Mbit (ISP-limited) r8's counters confirm the
+cache is used: `cache_hit=129057 cache_miss=64` out of 129121 lookups (99.95%)
+during a 120 MB download. CPU was within noise of r7 there (87 vs 89 % idle),
+because that link is not CPU-bound; the r8 win is high-pps headroom.
+
 ## Scope and limitations
 
 Accelerated: IPv4 TCP/UDP, established flows, SNAT/DNAT from conntrack, one LAN
