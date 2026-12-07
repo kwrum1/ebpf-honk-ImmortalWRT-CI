@@ -161,6 +161,8 @@ rq_pick_qdisc() {
 	case "${RQ_PROFILE:-auto}" in
 	throughput)	printf 'fq_codel'; return 0 ;;
 	latency)	printf 'cake'; return 0 ;;
+	mq)		printf 'mq'; return 0 ;;
+	mqcake)		printf 'mqcake'; return 0 ;;
 	esac
 
 	sp="$(rq_link_speed "$1")"
@@ -197,6 +199,23 @@ rq_apply() {
 
 	[ -e "/sys/class/net/$dev" ] || return 1
 	q="$(rq_pick_qdisc "$dev")"
+	if [ "$q" = "mq" ]; then
+		if tc qdisc replace dev "$dev" root mq 2>/dev/null; then
+			rq_log "apply: mq (per-queue fq) on $dev"
+			return 0
+		fi
+	fi
+	if [ "$q" = "mqcake" ]; then
+		if tc qdisc replace dev "$dev" root mq 2>/dev/null; then
+			for p in $(tc qdisc show dev "$dev" 2>/dev/null | \
+				sed -n 's/.*parent \([0-9a-f]*:[0-9a-f]*\).*/\1/p'); do
+				tc qdisc replace dev "$dev" parent "$p" \
+					cake $(rq_best_opts) 2>/dev/null
+			done
+			rq_log "apply: mq + per-queue cake on $dev"
+			return 0
+		fi
+	fi
 	if [ "$q" = "cake" ] && tc qdisc replace dev "$dev" root cake $(rq_best_opts) 2>/dev/null; then
 		rq_log "apply: cake $(rq_best_opts) on $dev"
 		return 0
@@ -226,7 +245,7 @@ rq_enabled_qdisc() {
 	local dev="$1"
 
 	[ -e "/sys/class/net/$dev" ] || return 1
-	tc qdisc show dev "$dev" 2>/dev/null | grep -qE '(^| )(cake|fq_codel)( |$)'
+	tc qdisc show dev "$dev" 2>/dev/null | grep -qE '(^| )(cake|fq_codel|mq)( |$)'
 }
 
 rq_status() {
