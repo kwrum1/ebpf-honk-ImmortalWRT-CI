@@ -33,6 +33,14 @@ NAT/防火墙归 fw4（fullcone 默认开启）；多 WAN 由 `dpd-wan`/LuCI 一
 
 全锥已做行为验证（不只是规则存在）：LAN 客户机 `192.168.10.254:40000` 经 PPPoE WAN 访问 `10.1.18.1:9000`，ISP 侧看到的映射是 `10.1.18.240:40000`（端口保持）；同源回复可达，**从未通信过的 `10.1.18.2:9100` 主动发包也能到达客户机**。把 `fullcone=0` 后重启防火墙、换新端口再测：同源回复仍在，异源探测超时。
 
+## 当前基线（2026-12-07）
+
+- 数据面只保留 `kmod-dpd-kmod`（r8：每 CPU 256 项热流缓存，RCU + generation/dead）
+  与 `dpd-ctl`；旧 TC/eBPF、einat、napi、router-acl、dpd-mwan 等包已从仓库和镜像移除。
+- 多 WAN：`dpd-wan` + `luci-app-dpd-wan` 一键 balance/failover，ECMP 为 L4 哈希，
+  `dpd_kmod.wan_ifname2` 跟随第二 WAN；全锥用 `fullconenat-sonic` + fw4 `fullcone=1`。
+- 完整打流数据：`docs/performance-2026-12-07.md`（同时作为附件挂在两个 release 上）。
+
 ## 发布镜像验收（2026-12-07）
 
 发布：`dpd-fw-wrt-X86-26.12.07-12.43.23`、`dpd-fw-wrt-ROCKCHIP-26.12.07-12.43.46`（provenance：immortalwrt 5df3093e，kernel 6.18.60，datapath dpd_kmod+dpdctl）。
