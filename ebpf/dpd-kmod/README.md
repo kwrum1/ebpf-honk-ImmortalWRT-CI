@@ -313,6 +313,24 @@ Integration controls were verified on the same build:
   (`dpd-fw-wrt-ROCKCHIP-26.12.07-02.40.58`), but no target board is available
   in the lab, so the hardware boot/runtime matrix was run on X86 only.
 
+## Hot-flow cache (r8, 2026-12-07)
+
+A 256-entry direct-mapped per-CPU cache in front of the locked shard: a hit is
+a key compare plus one atomic reference, with no spinlock and no chain walk.
+Deletion sets `dead`, bumps a global generation and frees via RCU; a cache
+entry is only used while its generation matches, and the `dead` handshake is
+re-checked after taking the reference.
+
+| scenario | r7 (no cache) | r8 (hot-flow cache) |
+|---|---:|---:|
+| 1G/64B mq, 16 vCPU | 1.04-1.18M pps @ 16-23% CPU | 1.10-1.14M pps @ **9.7-11.7% CPU** |
+| 600k pps, 2 vCPU | 10.6% CPU | **2.6-4.0% CPU** |
+
+The 16-vCPU pps is capped by the fixture's WAN tap/vhost egress (the qdisc
+dropped 12M+ packets); r8 halves the CPU at the same load rather than raising
+that ceiling. A 1024-entry cache triggers the per-CPU allocator's warning on
+this kernel; 256 entries (8 KiB/CPU) is the stable point.
+
 ## Scope and limitations
 
 Accelerated: IPv4 TCP/UDP, established flows, SNAT/DNAT from conntrack, one LAN
