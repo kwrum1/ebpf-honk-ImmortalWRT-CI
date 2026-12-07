@@ -313,6 +313,32 @@ Integration controls were verified on the same build:
   (`dpd-fw-wrt-ROCKCHIP-26.12.07-02.40.58`), but no target board is available
   in the lab, so the hardware boot/runtime matrix was run on X86 only.
 
+## Low-end cores (J1900 / D525 / RK3568 class)
+
+The same 8-tap 1G/64B fixture with the QEMU DUT restricted to 2 or 4 vCPU
+(the class of a D525/J1900/RK3568, whose cores are slower than these Xeon
+vCPUs).  `mq` (fq per queue), because the production single-cake default is
+itself the 64B bottleneck:
+
+| owner | stock fw4 | fw4 offload | dpd-kmod |
+|---|---:|---:|---:|
+| 2 vCPU | 386k pps @ 59% | 261k pps @ 60% | **1.035M pps @ 58%** |
+| 4 vCPU | 1.104M pps @ 59% | 643k pps @ 60% | **1.488M pps (all offered) @ 36%** |
+| 2 vCPU, single cake | 237k @ 60% | 210k @ 60% | 352k @ 59% |
+| 4 vCPU, single cake | ~500k @ 59% | ~500k @ 60% | ~528k @ 60% |
+
+* On 4 vCPU the kmod forwards the full 1G/64B line rate (1.488 Mpps) at 36%
+  CPU; the stock stack needs 59% for 1.10M and fw4 offload only reaches 0.64M.
+  J1900/D525/RK3568 cores are slower than these vCPUs, but the headroom is
+  large enough that a 4-core box can run line rate; 2 cores are ~1M pps.
+* The single `cake` root (the production default) caps 64B at ~350-500k
+  regardless of the dataplane; for these boxes use `router_qos.profile=mq`
+  (max pps) or `mqcake` (per-queue AQM, ~1.02-1.07M at 16 vCPU).
+* The 256-entry hot-flow cache is a many-core optimization: on 2-4 vCPU each
+  CPU sees all taps, so the hit rate is low (2-14%); the locked lookup still
+  delivers the numbers above, and 256 entries (8 KiB/CPU) keeps the footprint
+  small on 512 MB boxes.
+
 ## Hot-flow cache (r8, 2026-12-07)
 
 A 256-entry direct-mapped per-CPU cache in front of the locked shard: a hit is

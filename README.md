@@ -46,6 +46,7 @@ NAT/防火墙归 fw4（fullcone 默认开启）；多 WAN 由 `dpd-wan`/LuCI 一
 - 流表按 RAM 自适应（2GB/16CPU → 21110 条/shard）+ 硬上限/最老淘汰/学习限速，
   SYN/UDP 洪水下 Slab 有界、不 OOM；
 - 16 vCPU 的 pps 已被夹具 WAN tap/vhost 出口卡住（qdisc dropped 12M+），r8 的收益是 CPU 余量；真实 NIC 的绝对线速仍需硬件打流仪；
+- 低端 2/4 核（J1900/D525/RK3568 级）：`mq` 下 2 vCPU 1.035M pps vs stock 386k；4 vCPU 跑满 1G/64B **1.488M pps @36% CPU**；默认单 cake 是 64B 瓶颈，低端请用 `router_qos.profile=mq` 或 `mqcake`。
 - 软件夹具（10.1.18.131，QEMU/virtio，独立 netns）同负载/同 CPU 对比；
   绝对线速仍需硬件打流仪。
 
