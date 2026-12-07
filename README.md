@@ -4,7 +4,7 @@
 （按流加速，不依赖 XDP/AF_XDP/DPDK，不挂 TC 快路径）；控制面、LuCI、
 honk 透明代理、CAKE/SmartDNS/调优随镜像发布。厂商源码为
 [VIKINGYFY/immortalwrt@owrt](https://github.com/VIKINGYFY/immortalwrt)，
-本仓库只携带 `ebpf/` 数据面/插件包、构建期配置与脚本。
+本仓库只携带 `honk/` 数据面/插件包、构建期配置与脚本。
 
 ## 型号与矩阵
 
