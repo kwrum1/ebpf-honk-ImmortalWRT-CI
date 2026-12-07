@@ -287,6 +287,26 @@ Integration controls were verified on the same build:
 * `dpd_slow_mark=1` + `ct mark set 0x1` in prerouting -> `hits=0`, `flows=0`,
   while the stack still forwards 760k pps (honk/ACL/tproxy decisions win).
 
+## Full-cone NAT behavior (2026-12-07, home image)
+
+The rule being present is not the same as the mapping being full-cone, so this
+was tested end to end through the real PPPoE WAN:
+
+```
+client 192.168.10.254:40000 --udp--> 10.1.18.1:9000
+  ISP sees the public mapping      10.1.18.240:40000   (port preserved)
+  reply from 10.1.18.1:9000        reaches the client
+  probe from 10.1.18.2:9100        reaches the client   <-- different IP+port
+```
+
+The second packet is the actual property: an unsolicited datagram from a
+source the client never talked to is delivered, i.e. endpoint-independent
+filtering/mapping.  A/B with `firewall.@defaults[0].fullcone=0` (firewall
+restart, fresh client port 40001): the same-source reply still arrives, the
+different-source probe times out (`fullcone` count in `srcnat_wan` 0 vs 1).
+DPD does not touch this: NAT stays in nf_nat/fw4, DPD only mirrors the
+conntrack tuple.
+
 ## Upload latency and the WAN qdisc (2026-12-07)
 
 The same real PPPoE path, 300 MB upload from the LAN client, `ping` running
