@@ -36,13 +36,16 @@ NAT/防火墙归 fw4（fullcone 默认开启）；多 WAN 由 `dpd-wan`/LuCI 一
 | 1G/64B，cake（生产默认 qdisc） | fw4 offload 173.1k pps | 337k pps | **+95%** |
 | 1G/64B，mq（8 个 fq 叶子） | fw4 offload 612.5k pps | 1.177M pps | **+92%** |
 | 1G/64B，mq vs stock fw4 | stock 670.6k pps | 1.177M pps | **+75.6%** |
+| 1G/64B，mq + r8 热流缓存 | fw4 offload 612.5k pps | **1.10–1.14M pps @ 9.7–11.7% CPU** | +80–86% |
+| 1G/64B，mq + per-queue cake | 单 cake 337k pps | **1.02–1.07M pps @ 19.5% CPU** | ~3x（保留 AQM） |
 | 10G/9000 MTU 单流 | fw4 9258 Mbit/s | 9365 Mbit/s | +1.2% |
 | PPPoE（发布镜像，20MB） | — | 355 MB/s，hits=2497 | — |
 | 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
 
-- 命中率 99.95%（4.07M hits / 2.06k miss），mq 下 DUT 仅 16.3% CPU；
+- 命中率 99.95%（4.07M hits / 2.06k miss）；r7 在 mq 下 16.3% CPU，r8 热流缓存把它降到 **9.7–11.7%**（同 pps）；
 - 流表按 RAM 自适应（2GB/16CPU → 21110 条/shard）+ 硬上限/最老淘汰/学习限速，
   SYN/UDP 洪水下 Slab 有界、不 OOM；
+- 16 vCPU 的 pps 已被夹具 WAN tap/vhost 出口卡住（qdisc dropped 12M+），r8 的收益是 CPU 余量；真实 NIC 的绝对线速仍需硬件打流仪；
 - 软件夹具（10.1.18.131，QEMU/virtio，独立 netns）同负载/同 CPU 对比；
   绝对线速仍需硬件打流仪。
 
