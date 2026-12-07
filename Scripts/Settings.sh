@@ -28,7 +28,7 @@ function pin_arm_perf_kernel_config() {
 
   cat >> "$kernel_config" <<'EOF'
 
-# Kernel 6.18 eBPF/BTF perf dependencies
+# Kernel 6.18 DPD/BTF perf dependencies
 # CONFIG_ARM64_BRBE is not set
 # CONFIG_ARM_CCI_PMU is not set
 # CONFIG_ARM_CCN is not set

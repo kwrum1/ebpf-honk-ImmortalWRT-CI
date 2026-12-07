@@ -49,7 +49,7 @@ if [ -d *"luci-app-aurora-config"* ]; then
 	cd $PKG_PATH && echo "theme-aurora has been fixed!"
 fi
 
-# Add the eBPF acceleration chip to the Vantage dashboard's health row (the
+# Add the DPD acceleration chip to the Vantage dashboard's health row (the
 # theme's own overview page). X86/ROCKCHIP only: the other targets have no dpd
 # and use the theme exactly as upstream ships it.
 # X86/RK only: the DPD chip. IPQ/MTK keep the stock dashboard and the
@@ -153,7 +153,7 @@ else
 fi
 
 #=============================================================================
-# firewall4 的默认配置：关掉 flow offloading（einat/dpd 的前提）
+# firewall4 的默认配置：关掉 flow offloading（DPD 学习/快路径的前提）
 #=============================================================================
 # 背景（实测，见 工作计划.md §13.16）：
 #
@@ -164,7 +164,7 @@ fi
 #       option flow_offloading_hw  1
 #       option fullcone            1
 #   也就是**镜像开箱就是软件/硬件 offload 打开**——这和本项目的前提相反：
-#   计划里软件 flowtable 是明确 rejected 的，einat 官方文档也要求先关掉一切
+#   计划里软件 flowtable 是明确 rejected 的，DPD 也要求先关掉一切
 #   加速（offload 的快速路径会绕过 TC，正是我们的数据面所在）。
 #
 #   为什么改 patch 而不是改 /etc/config/firewall：
@@ -197,7 +197,7 @@ if [ -f "$F4_PATCH" ]; then
 		echo "!! router-tool: auto.json not found; offload defaults may come back" >&2
 	fi
 	# 兜底：如果还留着 1，就是上游换了写法、这条 sed 没生效。静默跳过是
-	# 最坏的结果（offload 开着，einat/dpd 的数据面被绕过），所以必须报出来。
+	# 最坏的结果（offload 开着，DPD 的数据面被绕过），所以必须报出来。
 	if grep -qE '^\+[[:space:]]*option[[:space:]]+flow_offloading(_hw)?[[:space:]]+1$' "$F4_PATCH"; then
 		echo "!! flow_offloading 仍然是 1：这条 sed 没生效，offload 仍会开着" >&2
 	fi
@@ -395,7 +395,7 @@ fi
 #
 # 裁剪的理由是数据面冲突：honk 的 NFQUEUE 路径独占 netfilter queue 320、建
 # inet honk_nfqueue 链、在 conntrack/NAT **之前**扣住 LAN 转发的首包；而本项目的
-# NAT 是 einat 在 TC egress 做的，业务流还要 notrack。两者对「谁先看到首包」
+# NAT 归 fw4；DPD 只加速已经建立的流，不碰首包策略。
 # 直接竞争。
 #
 # 上游会在不同版本里增删 true 站点（2026.11.01 是 5 处，2026.11.09 是 4 处），
@@ -473,7 +473,7 @@ echo " "
 # offload guard: IPQ/MTK must keep hardware flow offload
 #=============================================================================
 # The X86/ROCKCHIP block above turns fw4's flow_offloading off on purpose (the
-# eBPF datapath has to see every packet). Every other target keeps it on --
+# DPD datapath has to see every packet). Every other target keeps it on --
 # that is its acceleration path (PPE / NSS front end, firewall4 default patch
 # 002 enables flow_offloading + flow_offloading_hw + fullcone).
 #
@@ -534,7 +534,7 @@ else
 fi
 
 #=============================================================================
-# 首页 System 卡片：不再插入 eBPF 行
+# 首页 System 卡片：不再插入 DPD 行
 #=============================================================================
 # 加速信息只出现在 Vantage 仪表盘的 “Everything looks healthy” 健康条里
 # （patch-vantage-overview.py）。状态页保持上游原样，避免同一份数据出现两处。

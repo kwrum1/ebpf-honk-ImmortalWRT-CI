@@ -151,8 +151,8 @@ else
 fi
 
 echo "== 7. IPQ/MTK 纯 PPE/flowtable，不安装 DPD =="
-# IPQ/MTK keep the kernel flowtable/PPE datapath; the eBPF stack (einat +
-# DPD) is x86/ROCKCHIP only. A DPD package next to the hardware offload
+# IPQ/MTK keep the kernel flowtable/PPE datapath; the DPD stack
+# (dpd_kmod + dpdctl) is x86/ROCKCHIP only. A DPD package next to the hardware offload
 # would either compete for the flow or be bypassed by it.
 leak=0
 
@@ -162,7 +162,7 @@ for cfg in "$ROOT"/Config/IPQ*.txt "$ROOT"/Config/MEDIATEK*.txt \
 	[ -f "$cfg" ] || continue
 	while IFS= read -r pkg; do
 		case "$pkg" in
-		dpd-fastpath | einat-ebpf | router-acl | router-dataplane | dpdfwd)
+		dpd-ctl | kmod-dpd-kmod | dpd-honk | dpd-observe | dpd-qos | luci-app-dpd | luci-front)
 			bad "${cfg#$ROOT/} 选中了 $pkg：IPQ/MTK 只跑 PPE/flowtable"
 			leak=1
 			;;

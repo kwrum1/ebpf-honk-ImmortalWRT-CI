@@ -450,7 +450,7 @@ jobs:
           # fastpath or BPF object in the image any more.
           case "$WRT_CONFIG" in
           X86 | ROCKCHIP)
-            echo "WRT_PROV_LINE=数据面：dpd_kmod（kmod）+ dpdctl；无 eBPF/TC 快路径；dpdctl abi=$ABI src=$WRT_HASH" >> $GITHUB_ENV
+            echo "WRT_PROV_LINE=数据面：DPD（dpd_kmod + dpdctl）；dpdctl abi=$ABI src=$WRT_HASH" >> $GITHUB_ENV
             ;;
           *)
             echo "WRT_PROV_LINE=数据面：平台原厂（PPE/NSS），本镜像不含 ebpf/ 数据面" >> $GITHUB_ENV

@@ -228,21 +228,21 @@ UPDATE_PACKAGE "v2ray-geodata" "kenzok8/wall" "main" "pkg" "v2ray-geoip v2ray-ge
 UPDATE_PACKAGE "partexp" "sirpdboy/luci-app-partexp" "main"
 
 # =============================================================================
-# 本项目自己的包：ebpf/（TC ingress eBPF 快路径 + eBPF full-cone NAT）
+# 本项目自己的包：ebpf/（DPD 数据面：dpd_kmod + dpdctl + 插件）
 # =============================================================================
 # ebpf/ 是**唯一**的分发逻辑归属地，所以它必须是「仓库内一个目录」，而不是
 # 散落在 upstream 文件里的改动。它不属于任何第三方仓库，所以走本地拷贝而不是
 # git clone —— 落地方式与 UPDATE_PACKAGE 一致（都进构建树的 package/）。
 #
-# 整个 ebpf/ 一起拷，不逐个列举：以后往里加包（einat-ebpf 已经在了）不需要
+# 整个 ebpf/ 一起拷，不逐个列举：以后往里加包不需要
 # 再改这个脚本，符合「所有分发逻辑一个目录」的约定。
 #
 # 找不到就**直接失败**。静默产出一个「没有数据面」的固件是最糟的结果：
 # 镜像照样能启动、能上网，只有透明代理的快路径悄悄没了。verify-packages.sh
 # 里也登记了 dpd-fastpath 作为第二道闸。
-# ebpf 数据面只给 X86 / ROCKCHIP。IPQ / MTK 走原版逻辑（NSS + 原版 honk），
-# 不拷贝、也不启用 einat/dpd/router-* 这一套；它们的 GENERAL 用的是原版清单。
-# ebpf/ is the only carrier of the eBPF datapath (TC ingress fastpath +
+# DPD 数据面只给 X86 / ROCKCHIP。IPQ / MTK 走原版逻辑（NSS + 原版 honk），
+# 不拷贝、也不启用 DPD/插件这一套；它们的 GENERAL 用的是原版清单。
+# ebpf/ is the only carrier of the DPD datapath (dpd_kmod + dpdctl +
 # full-cone NAT + router-* packages). It is installed for X86/ROCKCHIP only:
 # IPQ/MTK keep their stock NSS/PPE path and the mainline package set.
 #
@@ -273,53 +273,17 @@ X86|ROCKCHIP)
 	# one we intended to copy.
 	DPD_SRC_SHA=$(find ./package/ebpf -type f \( -name '*.c' -o -name '*.h' \) -print0 |
 		sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
-	echo "ebpf datapath installed into package/ (from $EBPF_ROOT)"
-	echo "ebpf datapath src sha256: $DPD_SRC_SHA"
+	echo "DPD datapath installed into package/ (from $EBPF_ROOT)"
+	echo "DPD datapath src sha256: $DPD_SRC_SHA"
 	if [ -n "$GITHUB_ENV" ]; then
 		echo "DPD_SRC_SHA=$DPD_SRC_SHA" >> "$GITHUB_ENV"
 	fi
-
-	# einat is not built here: the package downloads a prebuilt binary from the
-	# release that kwrum1/dpd-fw's `einat` workflow publishes at the fixed tag
-	# einat-p2. If that release is missing, the failure used to surface ~30
-	# minutes later as a bare 404 from the OpenWrt download helper. Check the
-	# asset now (seconds) and say what to do about it. Only a definite 404 is
-	# fatal; a network hiccup is not.
-	#
-	# Offline: if the tarball is already in dl/ (warm cache or copied by hand)
-	# OpenWrt never downloads it, so skip the check instead of requiring network.
-	EINAT_URL=$(sed -n 's|^PKG_SOURCE_URL:=\(.*\)|\1|p' ./package/ebpf/einat-ebpf/Makefile | head -n 1)
-	EINAT_ASSET=$(sed -n 's|^[[:space:]]*EINAT_ASSET:=\(einat-[^[:space:]]*\)|\1|p' ./package/ebpf/einat-ebpf/Makefile | head -n 1)
-	if [ -n "$EINAT_URL" ] && [ -n "$EINAT_ASSET" ]; then
-		if [ -f "./dl/$EINAT_ASSET" ]; then
-			echo "einat asset: dl/$EINAT_ASSET is present, skipping the network check"
-		else
-			EINAT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -L --connect-timeout 10 --retry 2 \
-				"$EINAT_URL/$EINAT_ASSET" 2>/dev/null || echo 000)
-			echo "einat asset: $EINAT_URL/$EINAT_ASSET -> HTTP $EINAT_CODE"
-			case "$EINAT_CODE" in
-			200) ;;
-			404)
-				echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-				echo "!! FATAL: the einat release the package downloads is missing."
-				echo "!! $EINAT_URL/$EINAT_ASSET"
-				echo "!! einat is a build INPUT, not an image: run the `einat` workflow"
-				echo "!! in kwrum1/dpd-fw to publish it again (its tag is fixed)."
-				echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-				exit 1
-				;;
-			*)
-				echo "warning: could not verify the einat asset (HTTP $EINAT_CODE), continuing"
-				;;
-			esac
-		fi
-	fi
 	;;
 *)
-	# MTK and the rest keep their stock datapath and package set; the eBPF
+	# MTK and the rest keep their stock datapath and package set; the DPD
 	# packages are not installed at all.
 	echo " "
-	echo "ebpf datapath: $WRT_CONFIG uses the stock path, packages skipped"
+	echo "DPD datapath: $WRT_CONFIG uses the stock path, packages skipped"
 	;;
 esac
 #引入私有扩展脚本

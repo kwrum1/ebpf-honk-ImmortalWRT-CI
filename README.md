@@ -1,7 +1,7 @@
 # DPD-FW-WRT
 
 面向 X86 / ROCKCHIP 的 DPD 固件构建仓。数据面是通用内核模块 `dpd_kmod`
-（按流加速，不依赖 XDP/AF_XDP/DPDK，不挂 TC/eBPF 快路径）；控制面、LuCI、
+（按流加速，不依赖 XDP/AF_XDP/DPDK，不挂 TC 快路径）；控制面、LuCI、
 honk 透明代理、CAKE/SmartDNS/调优随镜像发布。厂商源码为
 [VIKINGYFY/immortalwrt@owrt](https://github.com/VIKINGYFY/immortalwrt)，
 本仓库只携带 `ebpf/` 数据面/插件包、构建期配置与脚本。
@@ -10,10 +10,10 @@ honk 透明代理、CAKE/SmartDNS/调优随镜像发布。厂商源码为
 
 | Workflow | 配置 | 源码分支 | 数据面 |
 |---|---|---|---|
-| `EBPF-WRT-ALL` | `X86` / `ROCKCHIP` | `owrt` | `kmod-dpd-kmod` + `dpd-ctl` |
+| `DPD-WRT-ALL` | `X86` / `ROCKCHIP` | `owrt` | `kmod-dpd-kmod` + `dpd-ctl` |
 | 其他（IPQ/MTK） | — | — | 原厂 NSS/PPE，不包含本仓库数据面 |
 
-X86/ROCKCHIP 镜像不含任何旧 TC/eBPF 数据面包。
+X86/ROCKCHIP 镜像只包含 DPD 数据面。
 
 ## 镜像内容
 
@@ -27,8 +27,6 @@ X86/ROCKCHIP 镜像不含任何旧 TC/eBPF 数据面包。
 | `dpd-observe` / `luci-app-dpd` | 状态文档与 LuCI |
 | `router-qos` / `router-dns` / `router-tuning` | CAKE、SmartDNS、系统调优 |
 
-已移除：`dpd-fastpath`、`einat-ebpf`、`dpd-einat-sync`、`dpd-napi`、
-`dpdfwd`、`router-acl`、`dpd-acl`、`luci-app-ebpf`、`dpd-mwan`。
 NAT/防火墙归 fw4；多 WAN 用 `wan_ifname2` + 策略路由。
 
 ## 性能提升（最终发布，2026-12-07）
@@ -50,7 +48,7 @@ NAT/防火墙归 fw4；多 WAN 用 `wan_ifname2` + 策略路由。
 
 ## 构建与发布
 
-1. 触发 `EBPF-WRT-ALL`（`workflow_dispatch` 或 Auto-Clean 完成）。
+1. 触发 `DPD-WRT-ALL`（`workflow_dispatch` 或 Auto-Clean 完成）。
 2. `Scripts/Packages.sh` 把仓库 `ebpf/` 拷入 `package/ebpf/`；`Scripts/Fetch-DPD.sh`
    从 `kwrum1/dpd-fw` 的 `arm` 分支拉取 `packaging/router-dataplane/{src,files}`
    （dpdctl 源码与 kmod init/hotplug）。

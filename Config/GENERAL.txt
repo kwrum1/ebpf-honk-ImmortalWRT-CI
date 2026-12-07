@@ -2,16 +2,15 @@
 CONFIG_PACKAGE_honk=y
 CONFIG_PACKAGE_luci-app-honk=y
 # --- DPD-FW：内核 kmod 数据面 + 控制面 ---
-# 旧 TC/eBPF 数据面（dpd-fastpath / einat / einat-sync / napi / router-acl）
-# 已移除：kmod-dpd-kmod 统一做快路径，NAT/防火墙/ACL 交回 fw4。dpd-ctl 提供
-# dpdctl 和开机/热插拔加载脚本。
+# 数据面：dpd_kmod（内核按流快路径）+ dpdctl；NAT/防火墙/ACL 归 fw4，
+# 透明代理可选（honk）。dpd-ctl 提供 dpdctl 和开机/热插拔加载脚本。
 CONFIG_PACKAGE_dpd-ctl=y
 CONFIG_PACKAGE_dpd-honk=y
 CONFIG_PACKAGE_dpd-observe=y
 CONFIG_PACKAGE_luci-app-dpd=y
 CONFIG_PACKAGE_dpd-qos=y
 CONFIG_PACKAGE_kmod-dpd-kmod=y
-# --- ebpf 数据面（#22）：单条 qdisc + CAKE ---
+# --- DPD：qdisc/CAKE（router-qos）---
 # 住在 ebpf/router-qos/，同样是纯脚本包（不编译任何东西），由 Packages.sh 拷贝。
 # 默认 enabled='1'，且**不做速率整形**：它在 WAN 设备上 replace root qdisc，
 # 按链路速率自动挑调度器（cake diffserv4 + nat ≤ 1 Gbit/s，更快的链路或内核没有
@@ -178,7 +177,7 @@ CONFIG_PACKAGE_iperf3=y
 CONFIG_PACKAGE_ip-full=y
 CONFIG_PACKAGE_libimobiledevice=y
 CONFIG_PACKAGE_lsblk=y
-# eBPF 可观测性（#26）：包名是 bpftool-minimal / bpftool-full（无裸 bpftool 包）
+# 可观测性：包名是 bpftool-minimal / bpftool-full（honk 观测用）
 #   minimal = 仅 +libelf；full = 另加 +libbfd +libopcodes（体积大，本用途不需要）
 CONFIG_PACKAGE_bpftool-minimal=y
 CONFIG_PACKAGE_luci-base=y
@@ -201,7 +200,7 @@ CONFIG_PACKAGE_usbutils=y
 CONFIG_PACKAGE_xz-utils=y
 
 # =====================================================================
-# 基线瘦身（ebpf）—— 2026-10-17
+# 基线瘦身（DPD）—— 2026-10-17
 #
 # 依据：已构建 x86 树的**真实根文件系统实测**（379 MB 未压缩）。
 # 结论：Docker 栈一项 = 243.7 MB = 64%，是唯一值得砍的大头；
@@ -313,7 +312,7 @@ CONFIG_PACKAGE_kmod-sound-core=n
 CONFIG_PACKAGE_kmod-usb-audio=n
 CONFIG_PACKAGE_alsa-utils=n
 
-# --- 传统 iptables：fw4 用 nft，honk/einat 都不用 iptables ---
+# --- 传统 iptables：fw4 用 nft，honk 不用 iptables ---
 #     重要发现（trim-proof 实测）：把本段整段删掉，最终选择集合**完全相同**，
 #     即 noipt−full = ∅ —— 这一整段是 no-op。
 #     原因：基线里的 iptables/libxtables/libiptext/libcap/libseccomp/kmod-ipt-*
@@ -342,7 +341,7 @@ CONFIG_PACKAGE_kmod-nf-ipt=n
 CONFIG_PACKAGE_kmod-nf-ipt6=n
 
 # =====================================================================
-# 功能补全（ebpf）—— 2026-10-17，由动态验证的 manifest 实测发现
+# 功能补全（DPD）—— 2026-10-17，由动态验证的 manifest 实测发现
 #
 # 依据：x86（391 包）与 ROCKCHIP（360 包）两版镜像的 manifest 逐条核对，
 #       并在构建树里确认了包定义确实存在（不是第三方 feed）。
@@ -366,19 +365,6 @@ CONFIG_PACKAGE_luci-proto-wireguard=y
 #     这里加的是包名，真正生效的是它带出的内核选项。
 CONFIG_PACKAGE_kmod-sched-cake=y
 
-# --- einat-ebpf：锁定的 NAT 实现（全锥形必需）---
-#     包定义在 ebpf/einat-ebpf（预编译二进制包，理由见 §13.14），
-#     DEPENDS 里的 @(x86_64||aarch64) 正好覆盖 x86 与 RK/IPQ60xx。
-#     本行把它装进镜像；服务**默认开启**（/etc/config/einat enabled='1'）。
-#     开启后它会给 fw4 发 procd data 把 masquerade 关掉，所以配套加了自证：
-#     einat.init 的 einat_verify 在把 masquerade-off 交给 fw4 之后盯着 WAN 的
-#     TCX link（bpftool link show，TCX 不出现在 tc filter show 里），超时没出现
-#     就 stop 掉服务、让 fw4 的 masquerade 回来。否则「eBPF NAT 没起来 +
-#     fw4 已被通知别做 NAT」= LAN 直接没有 NAT。
-#     注意 verify 里**故意不写 uci**：一次瞬时失败不该永久关掉数据面。
-#     要回退到 fw4 masquerade：uci set einat.config.enabled='0' && uci commit
-#     einat && /etc/init.d/einat stop && /etc/init.d/firewall reload
-
 # --- 内核软件 flowtable / nft offload：已按计划砍掉 ---
 #     原来是「计划明确 rejected，但砍不掉」：firewall4/Makefile:25 写死了
 #         +kmod-nft-core +kmod-nft-fib +kmod-nft-offload
@@ -393,15 +379,11 @@ CONFIG_PACKAGE_kmod-sched-cake=y
 #     is not set）；verify-packages.sh 里它在禁用清单。
 #     （旧注释里说的「这里不写」已经过时了 —— 现在两处来源都摘了，写得进去。）
 
-# ---- LuCI: the ebpf console, and the stock pages that no longer apply -----
-# firewall4/nft is not the datapath (einat + router-acl are), dnsmasq does not
-# resolve (SmartDNS does), and smartdns's own UI edits a config we generate.
-# fullconenat-sonic: the *LuCI app* is not installed (einat owns NAT and has no
-# UI), but the marker package itself stays in the image. It is what turns on
-# CONFIG_NF_NAT_FULLCONE in the kernel, i.e. the fw4 fallback used while einat
-# is stopped or has failed its self-check -- the same state where einat's init
-# hands masquerade back to fw4. Removing it would leave a box with no full-cone
-# NAT on the slow path, so verify-packages.sh requires it on purpose.
+# ---- LuCI：状态页与不再适用的 stock 页面 ----
+# firewall4/nft 不是数据面（数据面是 dpd_kmod）；dnsmasq 不解析（SmartDNS 负责）；
+# smartdns 自己的 UI 改的是我们生成的配置。
+# fullconenat-sonic：LuCI 应用不装，但标记包保留（打开内核 CONFIG_NF_NAT_FULLCONE），
+# 作为 fw4 慢路径的 full-cone 回退；verify-packages.sh 因此要求它存在。
 # CONFIG_PACKAGE_luci-app-smartdns is not set
 # CONFIG_PACKAGE_luci-app-fullconenat-sonic is not set
 # CONFIG_PACKAGE_luci-app-firewall is not set

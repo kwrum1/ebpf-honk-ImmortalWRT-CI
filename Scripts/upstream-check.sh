@@ -46,7 +46,7 @@ for mk in "$TREE"/target/linux/x86/image/*.mk; do
 done
 [ "$found_mk" = 1 ] && ok "x86 image/*.mk: kmod-drm-i915" || bad "x86 image/*.mk: kmod-drm-i915"
 
-# firewall4: the line we flip on the eBPF targets. Its *value* differs by
+# firewall4: the line we flip on the DPD targets. Its *value* differs by
 # branch on purpose: owrt ships 1 (kernel flowtable is the acceleration path),
 # main ships 0 (those images accelerate with qca-nss/ECM, not with the nft
 # flowtable). What must never disappear is the line itself, because that is what
