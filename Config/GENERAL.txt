@@ -21,10 +21,10 @@ CONFIG_PACKAGE_kmod-dpd-kmod=y
 #   uci set router_qos.global.profile='latency'   # cake + rtt 10ms
 #   uci set router_qos.global.profile='throughput' # 永远 fq_codel
 #   uci commit router_qos && /etc/init.d/router-qos restart
-# CAKE 自己做逐流公平和 DSCP→tin，没有 class、没有 classifier 级联。root qdisc 和
-# router-acl 建的 clsact（handle ffff:）互不干扰，所以 ACL(90)/dpd(100) 的过滤器链照旧。
+# CAKE 自己做逐流公平和 DSCP→tin，没有 class、没有 classifier 级联。root qdisc 在
+# egress，DPD 快路径在 ingress 钩子，两者互不干扰。
 # 下载方向故意不做：需要 IFB，而 mirror 根本不延迟真实包、redirect 又会
-# 掐断 ACL/dpd 或改掉 fw4 匹配 zone 用的 iifname（实测见 router-qos.sh 头注释）。
+# 掐断 DPD 或改掉 fw4 匹配 zone 用的 iifname（实测见 router-qos.sh 头注释）。
 CONFIG_PACKAGE_router-qos=y
 # --- ebpf 性能档位：首启按 CPU/内存/网卡自动定档 ---
 # 住在 ebpf/router-tuning/，纯脚本包，由 Packages.sh 一起拷进 package/ebpf/。

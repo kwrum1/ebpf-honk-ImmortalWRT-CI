@@ -14,8 +14,9 @@
  * policy is applied once, then the fast path takes over. fw4's flowtable is
  * not used; the fast path is this module.
  *
- * Phase 2a scope: IPv4 TCP/UDP, veth0/br-lan <-> pppoe-wan, SNAT/DNAT from the
- * conntrack tuples. No VLAN/fragments/IPv6/multi-WAN yet.
+ * Scope: IPv4 TCP/UDP, LAN port(s) <-> WAN (pppoe-wan or a routed Ethernet
+ * WAN), SNAT/DNAT from the conntrack tuples.  Multi-WAN is selected by the
+ * routing result (state->out) and mirrored per flow; no VLAN/fragments/IPv6.
  */
 
 #include <linux/module.h>
