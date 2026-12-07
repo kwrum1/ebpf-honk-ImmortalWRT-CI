@@ -67,6 +67,8 @@ ROCKCHIP 无目标硬件，只做 manifest 核验：376 包、闸门 **PASSED**�
 | 真实 PPPoE 拨号（10.1.18.0/24 池） | — | **10.1.18.240/.241，MTU 1492，1464B DF 通、1465B 不通，MSS 1440，30MB TCP 536 Mbit/s** | — |
 | 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
 
+完整打流数据（含 qdisc 延迟、低端 2/4 核、r8 真实路径）：`docs/performance-2026-12-07.md`（同时作为附件挂在两个 release 上）。
+
 - 命中率 99.95%（4.07M hits / 2.06k miss）；r7 在 mq 下 16.3% CPU，r8 热流缓存把它降到 **9.7–11.7%**（同 pps）；
 - 流表按 RAM 自适应（2GB/16CPU → 21110 条/shard）+ 硬上限/最老淘汰/学习限速，
   SYN/UDP 洪水下 Slab 有界、不 OOM；
